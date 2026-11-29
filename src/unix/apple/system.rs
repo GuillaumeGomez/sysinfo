@@ -644,7 +644,7 @@ unsafe fn getrlimit() -> Option<libc::rlimit> {
 #[cfg(feature = "gpu")]
 #[cfg(all(target_os = "macos", not(feature = "apple-sandbox")))]
 mod gpu {
-    use crate::sys::utils::IOReleaser;
+    use crate::sys::utils::{IOReleaser, MAIN_PORT};
     use crate::{Pid, Process};
 
     use std::collections::HashMap;
@@ -654,8 +654,7 @@ mod gpu {
 
     use objc2_io_kit::{
         IOIteratorNext, IORegistryEntryCreateCFProperties, IORegistryEntryGetChildIterator,
-        IORegistryGetRootEntry, kIODeviceTreePlane, kIOMainPortDefault, kIOReturnSuccess,
-        kIOServicePlane,
+        IORegistryGetRootEntry, kIODeviceTreePlane, kIOReturnSuccess, kIOServicePlane,
     };
 
     struct Keys {
@@ -678,7 +677,7 @@ mod gpu {
         let mut result = HashMap::new();
 
         unsafe {
-            let root = IORegistryGetRootEntry(kIOMainPortDefault);
+            let root = IORegistryGetRootEntry(*MAIN_PORT);
 
             let Some(root) = IOReleaser::new(root) else {
                 sysinfo_debug!("processes GPU: IORegistryGetRootEntry failed");
