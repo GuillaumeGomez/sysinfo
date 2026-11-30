@@ -1,3 +1,11 @@
+# 0.40.5
+
+ * macOS: Fix build on older macOS versions.
+ * macOS: Correctly set GPU usage to `None` if no new value is found.
+ * FreeBSD: Count only open file descriptors in `Process::open_files`.
+ * NetBSD: Use `libc`'s `getmntinfo` instead of redeclaring it.
+ * Strenghten `serde` serialization and deserialization and fix `MacAddr` deserialization.
+
 # 0.40.4
 
  * Linux: Improve disk retrieval.
