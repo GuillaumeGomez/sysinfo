@@ -285,7 +285,7 @@ impl SystemInner {
     pub(crate) fn open_files_limit() -> Result<usize, Error> {
         let mut value = 0u32;
         unsafe {
-            if get_sys_value_by_name(b"kern.maxfilesper\0", &mut value) {
+            if get_sys_value_by_name(b"kern.maxfiles\0", &mut value) {
                 Ok(value as _)
             } else {
                 Err(Error::Other("failed to retrieve open files limit".into()))
