@@ -2314,8 +2314,6 @@ impl Process {
     ///
     /// **Important**: this information is computed every time this function is called.
     ///
-    /// ⚠️ Not implemented on NetBSD.
-    ///
     /// ```no_run
     /// use sysinfo::System;
     ///
