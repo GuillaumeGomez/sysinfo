@@ -3,13 +3,13 @@
 use crate::unix::utils::realpath;
 use crate::{DiskUsage, Gid, Pid, Process, ProcessRefreshKind, ProcessStatus, Uid};
 
+use super::ffi;
+use super::utils::{WrapMap, c_buf_to_os_string, from_cstr_array, get_sys_value_osstr};
+use crate::unix::bsd::utils::get_sys_value_by_name;
 use std::ffi::OsString;
 use std::fs::read_dir;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
-
-use super::ffi;
-use super::utils::{WrapMap, c_buf_to_os_string, from_cstr_array, get_sys_value_osstr};
 
 pub(crate) struct ProcessInner {
     pub(crate) name: OsString,
@@ -63,7 +63,18 @@ impl ProcessInner {
     }
 
     pub(crate) fn open_files_limit(&self) -> Option<usize> {
-        crate::System::open_files_limit().ok()
+        let mut limit: libc::rlim_t = 0;
+
+        if unsafe {
+            get_sys_value_by_name(
+                format!("proc.{}.rlimit.descriptors.soft", self.pid.0).as_bytes(),
+                &mut limit,
+            )
+        } {
+            Some(limit as usize)
+        } else {
+            None
+        }
     }
 }
 

@@ -64,9 +64,10 @@ impl Serialize for crate::DiskKind {
         let (index, variant, maybe_value) = match *self {
             Self::HDD => (0, "HDD", None),
             Self::SSD => (1, "SSD", None),
-            Self::Unknown(ref s) => (2, "Unknown", Some(s)),
+            Self::External => (2, "External", None),
             Self::Network => (3, "Network", None),
             Self::DiskImage => (4, "DiskImage", None),
+            Self::Unknown(ref s) => (5, "Unknown", Some(s)),
         };
 
         if let Some(ref value) = maybe_value {
@@ -662,6 +663,7 @@ mod tests {
         for kind in [
             DiskKind::HDD,
             DiskKind::SSD,
+            DiskKind::External,
             DiskKind::Network,
             DiskKind::DiskImage,
             DiskKind::Unknown(-1),
@@ -674,6 +676,7 @@ mod tests {
             match kind {
                 DiskKind::HDD
                 | DiskKind::SSD
+                | DiskKind::External
                 | DiskKind::Network
                 | DiskKind::DiskImage
                 | DiskKind::Unknown(_) => {}
