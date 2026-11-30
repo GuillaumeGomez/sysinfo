@@ -11,9 +11,8 @@ use std::path::Path;
 use windows::Win32::Foundation::MAX_PATH;
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, BusType1394, BusTypeFileBackedVirtual, BusTypeMmc, BusTypeSd,
-    BusTypeUsb, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandle,
-    GetLogicalDriveStringsW, GetVolumeInformationW, OPEN_EXISTING,
+    BusTypeUsb, FILE_ACCESS_RIGHTS, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandle,
+    GetLogicalDriveStringsW, GetVolumeInformationW,
 };
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
@@ -272,18 +271,7 @@ pub(crate) unsafe fn get_list(
         //  FIXME: replace with `std::os::windows::fs::MetadataExt::volume_serial_number` when stable
         //  https://github.com/rust-lang/rust/issues/63010
         let volume_serial_number = unsafe {
-            if let Some(handle) = CreateFileW(
-                PCWSTR(mount_path.as_ptr()),
-                0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                None,
-                OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS,
-                None,
-            )
-            .ok()
-            .and_then(HandleWrapper::new)
-            {
+            if let Some(handle) = HandleWrapper::new_from_file(&mount_path, FILE_ACCESS_RIGHTS(0)) {
                 let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
 
                 if GetFileInformationByHandle(handle.0, info.as_mut_ptr()).is_ok() {
@@ -351,10 +339,10 @@ fn get_logical_drive_strings() -> Vec<Vec<u16>> {
             return Vec::new();
         }
 
-        let mut retry_count = 0;
+        //  `GetLogicalDriveStringsW`'s return value does not include '\0'
         let mut buffer = vec![0u16; required as usize + 1];
 
-        loop {
+        for _ in 0..3 {
             let len = GetLogicalDriveStringsW(Some(&mut buffer));
 
             if len == 0 {
@@ -365,25 +353,21 @@ fn get_logical_drive_strings() -> Vec<Vec<u16>> {
                 return Vec::new();
             }
 
-            if len > required {
-                if retry_count < 3 {
-                    buffer.resize(len as usize + 1, 0);
-                    retry_count += 1;
-                    continue;
-                }
-
-                sysinfo_debug!("GetLogicalDriveStringsW failed after 3 retires");
-                return Vec::new();
+            if len <= required {
+                // `GetLogicalDriveStringsW` returns a multi-string.
+                // '\0' terminates a string; an additional '\0' terminates the list.
+                return buffer[..(len as usize)]
+                    .split_inclusive(|w| *w == 0)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_vec())
+                    .collect();
             }
 
-            // `GetLogicalDriveStringsW` returns a multi-string.
-            // '\0' terminates a string; an additional '\0' terminates the list.
-            return buffer[..(len as usize)]
-                .split_inclusive(|w| *w == 0)
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_vec())
-                .collect();
+            buffer.resize(len as usize + 1, 0);
         }
+
+        sysinfo_debug!("GetLogicalDriveStringsW failed after 3 retires");
+        Vec::new()
     }
 }
 
