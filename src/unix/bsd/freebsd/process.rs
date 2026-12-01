@@ -2,10 +2,10 @@
 
 use crate::{DiskUsage, Gid, Pid, Process, ProcessRefreshKind, ProcessStatus, Uid};
 
+use super::utils::{WrapMap, get_sys_value_str, get_sysctl_raw};
+use libc::RLIM_INFINITY;
 use std::ffi::OsString;
 use std::path::PathBuf;
-
-use super::utils::{WrapMap, get_sys_value_str, get_sysctl_raw};
 
 #[doc(hidden)]
 impl From<libc::c_char> for ProcessStatus {
@@ -109,7 +109,35 @@ impl ProcessInner {
     }
 
     pub(crate) fn open_files_limit(&self) -> Option<usize> {
-        crate::System::open_files_limit().ok()
+        let mib = &[
+            libc::CTL_KERN,
+            libc::KERN_PROC,
+            libc::KERN_PROC_RLIMIT,
+            self.pid.0 as _,
+            libc::RLIMIT_NOFILE as _,
+        ];
+
+        let mut limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
+        let mut len = std::mem::size_of::<libc::rlimit>();
+
+        unsafe {
+            if get_sysctl_raw(mib, limit.as_mut_ptr() as _, &mut len).is_none() {
+                sysinfo_debug!("Failed to retrieve `open_files_limit` info");
+                return None;
+            }
+            if len != std::mem::size_of::<libc::rlimit>() {
+                sysinfo_debug!("Unexpected size for `open_files_limit` data");
+                return None;
+            }
+
+            let limit = limit.assume_init().rlim_cur;
+
+            if limit != RLIM_INFINITY {
+                Some(usize::try_from(limit).unwrap_or(usize::MAX))
+            } else {
+                crate::System::open_files_limit().ok()
+            }
+        }
     }
 }
 
