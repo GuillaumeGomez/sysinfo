@@ -379,7 +379,7 @@ pub unsafe fn get_all_list(
                 .collect()
         };
         match &fs_type[..] {
-            b"autofs" | b"devfs" | b"linprocfs" | b"procfs" | b"fdesckfs" | b"tmpfs"
+            b"autofs" | b"devfs" | b"linprocfs" | b"procfs" | b"fdescfs" | b"tmpfs"
             | b"linsysfs" => {
                 sysinfo_debug!(
                     "Memory filesystem `{:?}`, ignoring it.",
