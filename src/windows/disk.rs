@@ -611,7 +611,10 @@ unsafe fn get_disk_kind(handle: &HandleWrapper) -> DiskKind {
     };
 
     if ret && dw_size == size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32 {
-        if seek_penalty_descriptor.IncursSeekPenalty {
+        // BOOLEAN is bool in windows 0.62 and u8 in 0.101.
+        #[allow(clippy::unnecessary_cast)]
+        let incurs_seek_penalty = seek_penalty_descriptor.IncursSeekPenalty as u8;
+        if incurs_seek_penalty != 0 {
             DiskKind::HDD
         } else {
             DiskKind::SSD
