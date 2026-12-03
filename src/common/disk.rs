@@ -228,7 +228,7 @@ impl Disk {
 /// ⚠️ Note that network devices are excluded by default.
 /// To display mount points using the CIFS and NFS protocols, the [`DiskRefreshKind::with_network`]
 /// refresh option must be enabled. Note, however, that sysinfo may hang under certain
-/// circumstances on Linux. For example, if a CIFS or NFS share has been mounted with
+/// circumstances. For example, if a CIFS or NFS share has been mounted with
 /// the _hard_ option, but the connection has an error, such as the share server has stopped.
 pub struct Disks {
     inner: crate::DisksInner,
@@ -310,10 +310,14 @@ impl Disks {
 
     /// Refreshes the listed disks' information.
     ///
-    /// Equivalent to <code>[Disks::refresh_specifics]\([DiskRefreshKind::everything]\())</code>.
+    /// Like [`Disks::new_with_refreshed_list`], it leaves network devices out.
+    ///
+    /// Equivalent to <code>[Disks::refresh_specifics]\([DiskRefreshKind::everything]\().without_network\())</code>.
     pub fn refresh(&mut self, remove_not_listed_disks: bool) {
-        self.inner
-            .refresh_specifics(remove_not_listed_disks, DiskRefreshKind::everything());
+        self.inner.refresh_specifics(
+            remove_not_listed_disks,
+            DiskRefreshKind::everything().without_network(),
+        );
     }
 
     /// Refreshes the disks' information according to the given [`DiskRefreshKind`].
@@ -402,7 +406,7 @@ impl fmt::Display for DiskKind {
 /// * `io_usage` is about refreshing the [`Disk::usage`] information.
 /// * `network` is about refreshing remote storage information. This is set to `false` by default.
 ///
-///  ⚠️ `sysinfo` may hang under certain circumstances on Linux when `network` is set to `true`.
+///  ⚠️ `sysinfo` may hang under certain circumstances when `network` is set to `true`.
 /// See [`Disks`][crate::Disks] for more information.
 ///
 /// ```no_run

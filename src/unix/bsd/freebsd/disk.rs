@@ -352,7 +352,10 @@ pub unsafe fn get_all_list(
 ) {
     let mut fs_infos: *mut libc::statfs = null_mut();
 
-    let count = unsafe { libc::getmntinfo(&mut fs_infos, libc::MNT_WAIT) };
+    // `MNT_NOWAIT` returns the information the kernel already has instead of asking every
+    // file system again, which would wait on unresponsive network file systems. Disk sizes
+    // are retrieved with `statvfs` below anyway.
+    let count = unsafe { libc::getmntinfo(&mut fs_infos, libc::MNT_NOWAIT) };
 
     if count < 1 {
         return;
@@ -383,6 +386,17 @@ pub unsafe fn get_all_list(
             | b"linsysfs" => {
                 sysinfo_debug!(
                     "Memory filesystem `{:?}`, ignoring it.",
+                    c_buf_to_utf8_str(&fs_info.f_fstypename),
+                );
+                continue;
+            }
+            // Network file systems are excluded unless asked for, which also means `metadata`
+            // and `statvfs` are never called on them, as both hang if the server stops
+            // answering. They're known by type, as on Linux, rather than by `MNT_LOCAL`,
+            // which FreeBSD clears for every FUSE file system, local disks included.
+            b"nfs" | b"smbfs" if !refresh_kind.network() => {
+                sysinfo_debug!(
+                    "Network filesystem `{:?}`, ignoring it.",
                     c_buf_to_utf8_str(&fs_info.f_fstypename),
                 );
                 continue;
