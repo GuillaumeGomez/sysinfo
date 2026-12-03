@@ -1,10 +1,5 @@
 // Take a look at the license at the top of the repository in the LICENSE file.
 
-#[cfg(feature = "disk")]
-use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ACCESS_RIGHTS, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
-};
-
 #[cfg(any(feature = "user", feature = "system"))]
 pub(crate) unsafe fn to_utf8_str(p: windows::core::PWSTR) -> String {
     if p.is_null() {
@@ -21,8 +16,8 @@ pub(crate) unsafe fn to_utf8_str(p: windows::core::PWSTR) -> String {
 
 cfg_select! {
     any(feature = "disk", feature = "system") => {
-        use windows::Win32::Foundation::{CloseHandle, HANDLE};
         use std::ops::Deref;
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
 
         pub(crate) struct HandleWrapper(pub(crate) HANDLE);
 
@@ -39,16 +34,18 @@ cfg_select! {
             #[cfg(feature = "disk")]
             pub(crate) unsafe fn new_from_file(
                 drive_name: &[u16],
-                open_rights: FILE_ACCESS_RIGHTS,
+                open_rights: windows::Win32::Storage::FileSystem::FILE_ACCESS_RIGHTS,
+                share_mode: windows::Win32::Storage::FileSystem::FILE_SHARE_MODE,
+                flags_and_attributes: windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES,
             ) -> Option<Self> {
                 let lpfilename = windows::core::PCWSTR::from_raw(drive_name.as_ptr());
-                let handle = unsafe { CreateFileW(
+                let handle = unsafe { windows::Win32::Storage::FileSystem::CreateFileW(
                     lpfilename,
                     open_rights.0,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    share_mode,
                     None,
-                    OPEN_EXISTING,
-                    Default::default(),
+                    windows::Win32::Storage::FileSystem::OPEN_EXISTING,
+                    flags_and_attributes,
                     Some(HANDLE::default()),
                 ) }
                 .ok()?;
@@ -83,8 +80,8 @@ cfg_select! {
 
 cfg_select! {
     feature = "system" => {
-        use windows::Win32::System::SystemInformation::{FIRMWARE_TABLE_PROVIDER, GetSystemFirmwareTable};
         use super::ffi::SMBIOSType;
+        use windows::Win32::System::SystemInformation::{FIRMWARE_TABLE_PROVIDER, GetSystemFirmwareTable};
 
         // Get the SMBIOS table using the WinAPI.
         pub(crate) fn get_smbios_table() -> Option<Vec<u8>> {
