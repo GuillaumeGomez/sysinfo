@@ -899,10 +899,15 @@ DISTRIB_DESCRIPTION="Ubuntu 20.10"
             vec!["rhel".to_string(), "fedora".to_string()],
         );
     }
+}
+
+#[cfg(test)]
+mod boot_time_tests {
+    use super::boot_time_from_clocks;
 
     #[test]
     fn test_boot_time_from_clocks_is_an_epoch_time() {
-        let boot_time = super::boot_time_from_clocks().unwrap();
+        let boot_time = boot_time_from_clocks().unwrap();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
