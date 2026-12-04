@@ -228,8 +228,7 @@ impl Disk {
 /// ⚠️ Note that network devices are excluded by default.
 /// To display mount points using the CIFS and NFS protocols, the [`DiskRefreshKind::with_network`]
 /// refresh option must be enabled. Note, however, that sysinfo may hang under certain
-/// circumstances. For example, if a CIFS or NFS share has been mounted with
-/// the _hard_ option, but the connection has an error, such as the share server has stopped.
+/// circumstances. For example, if a mounted network share becomes unreachable.
 pub struct Disks {
     inner: crate::DisksInner,
 }
