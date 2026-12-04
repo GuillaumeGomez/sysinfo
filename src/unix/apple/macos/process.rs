@@ -591,7 +591,8 @@ unsafe fn get_process_infos(process: &mut ProcessInner, refresh_kind: ProcessRef
      * |---------------|
      * | exec_path     |
      * |---------------|
-     * | 0             |
+     * | 0 (padding)   | <-- Padding to 8-byte alignment
+     * |               |     padding.len() = (8 - (exec_path.len() % 8)) % 8
      * |---------------|
      * | arg[0]        |
      * |---------------|
@@ -600,12 +601,18 @@ unsafe fn get_process_infos(process: &mut ProcessInner, refresh_kind: ProcessRef
      * | arg[n]        |
      * |---------------|
      * | 0             |
-     * |---------------|
+     * |---------------| <-- No extra padding
      * | env[0]        |
      * |---------------|
      * | 0             |
      * |---------------|
      * | env[n]        |
+     * |---------------|
+     * | 0 (padding)   | <-- Padding to 8-byte alignment
+     * |               |     padding.len() = (8 - ((argv_bytes.len() + env_bytes.len()) % 8)) % 8
+     * |               |     (argv_bytes and env_bytes include terminating NULL)
+     * |---------------|
+     * | apple_str[0]  | <-- Apple string (https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/kern/kern_exec.c#L6376)
      * |---------------|
      * | ::::::::::::: |
      * |---------------| <-- Top of stack.
@@ -655,42 +662,53 @@ unsafe fn get_process_infos(process: &mut ProcessInner, refresh_kind: ProcessRef
         if proc_args.is_empty() {
             return false;
         }
-        // We copy the number of arguments (`argc`) to `n_args`.
-        let mut n_args: c_int = 0;
+
+        parse_process_info(process, refresh_kind, &proc_args)
+    }
+}
+
+fn parse_process_info(
+    process: &mut ProcessInner,
+    refresh_kind: ProcessRefreshKind,
+    proc_args: &[u8],
+) -> bool {
+    // We copy the number of arguments (`argc`) to `n_args`.
+    let mut n_args: c_int = 0;
+    unsafe {
         libc::memcpy(
             &mut n_args as *mut _ as *mut _,
-            proc_args.as_slice().as_ptr() as *const _,
+            proc_args.as_ptr() as *const _,
             mem::size_of::<c_int>(),
         );
-
-        // We skip `argc`.
-        let proc_args = &proc_args[mem::size_of::<c_int>()..];
-
-        let (exe, proc_args) = get_exe(proc_args);
-        if process.name.is_empty() {
-            exe.file_name()
-                .unwrap_or_default()
-                .clone_into(&mut process.name);
-        }
-
-        if refresh_kind.exe().needs_update(|| process.exe.is_none()) {
-            process.exe = Some(exe.to_owned());
-        }
-
-        let environ_needs_update = refresh_kind
-            .environ()
-            .needs_update(|| process.environ.is_empty());
-        let cmd_needs_update = refresh_kind.cmd().needs_update(|| process.cmd.is_empty());
-        if !environ_needs_update && !cmd_needs_update {
-            // Nothing else to be done!
-            return true;
-        }
-        let proc_args = get_arguments(&mut process.cmd, proc_args, n_args, cmd_needs_update);
-        if environ_needs_update {
-            get_environ(&mut process.environ, proc_args);
-        }
-        true
     }
+
+    // We skip `argc`.
+    let proc_args = &proc_args[mem::size_of::<c_int>()..];
+
+    let (exe, proc_args) = get_exe(proc_args);
+    if process.name.is_empty() {
+        exe.file_name()
+            .unwrap_or_default()
+            .clone_into(&mut process.name);
+    }
+
+    if refresh_kind.exe().needs_update(|| process.exe.is_none()) {
+        process.exe = Some(exe.to_owned());
+    }
+
+    let environ_needs_update = refresh_kind
+        .environ()
+        .needs_update(|| process.environ.is_empty());
+    let cmd_needs_update = refresh_kind.cmd().needs_update(|| process.cmd.is_empty());
+    if !environ_needs_update && !cmd_needs_update {
+        // Nothing else to be done!
+        return true;
+    }
+    let proc_args = get_arguments(&mut process.cmd, proc_args, n_args, cmd_needs_update);
+    if environ_needs_update {
+        get_environ(&mut process.environ, proc_args);
+    }
+    true
 }
 
 fn get_exe(data: &[u8]) -> (&Path, &[u8]) {
@@ -718,12 +736,13 @@ fn get_arguments<'a>(
 
     while n_args > 0 && !data.is_empty() {
         let pos = data.iter().position(|c| *c == 0).unwrap_or(data.len());
-        let arg = &data[..pos];
-        if !arg.is_empty() && refresh_cmd {
-            cmd.push(OsStr::from_bytes(arg).to_os_string());
+        if refresh_cmd {
+            cmd.push(OsStr::from_bytes(&data[..pos]).to_os_string());
         }
         data = &data[pos..];
-        while data.first() == Some(&0) {
+
+        // Each argument ends with exactly one '\0'
+        if data.first() == Some(&0) {
             data = &data[1..];
         }
         n_args -= 1;
@@ -734,22 +753,56 @@ fn get_arguments<'a>(
 fn get_environ(environ: &mut Vec<OsString>, mut data: &[u8]) {
     environ.clear();
 
+    // An empty string as an environment variable is technically possible even if it's very rare
+    // (because `exec` doesn't check). If we return instead of skipping, we may lose other
+    // environment variables.
     while data.first() == Some(&0) {
         data = &data[1..];
     }
 
     while !data.is_empty() {
         let pos = data.iter().position(|c| *c == 0).unwrap_or(data.len());
-        let arg = &data[..pos];
-        if arg.is_empty() {
+        let env = &data[..pos];
+
+        if is_apple_string(env) {
             return;
         }
-        environ.push(OsStr::from_bytes(arg).to_os_string());
+
+        environ.push(OsStr::from_bytes(env).to_os_string());
         data = &data[pos..];
+
+        // Don't return when there are consecutive '\0' because empty string as an environment
+        // variable is possible.
         while data.first() == Some(&0) {
             data = &data[1..];
         }
     }
+}
+
+// https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/kern/kern_exec.c#L6376
+fn is_apple_string(data: &[u8]) -> bool {
+    let key = data.split(|&c| c == b'=').next().unwrap_or(data);
+
+    matches!(
+        key,
+        b"pfz"
+            | b"stack_guard"
+            | b"malloc_entropy"
+            | b"ptr_munge"
+            | b"main_stack"
+            | b"executable_file"
+            | b"dyld_file"
+            | b"executable_cdhash"
+            | b"executable_boothash"
+            | b"dyld_flags"
+            | b"subsystem_root_path"
+            | b"ptrauth_disabled"
+            | b"arm64e_abi"
+            | b"th_port"
+            | b"vm_force_4k_pages"
+            | b"security_config"
+            | b"HardenedRuntime"
+    )
 }
 
 pub(crate) fn update_process(
@@ -892,5 +945,126 @@ pub(crate) fn get_proc_list() -> Option<Vec<Pid>> {
             pids.set_len(x as usize);
             Some(pids)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::sys::macos::process::{ProcessInner, parse_process_info};
+    use crate::{Pid, ProcessRefreshKind, UpdateKind};
+
+    #[test]
+    fn test_parse_process_info_cmd() {
+        let mut proc = ProcessInner::new_empty(Pid::from_u32(12345));
+        // Real world example: Won't get environment variables or Apple strings for SIP binaries.
+        // They also don't have padding between env and Apple string.
+        let proc_args = "\u{2}\0\0\0/bin/bash\0\0\0\0\0\0\0/bin/bash\0sleep 30\0";
+
+        assert!(parse_process_info(
+            &mut proc,
+            ProcessRefreshKind::nothing()
+                .with_exe(UpdateKind::OnlyIfNotSet)
+                .with_environ(UpdateKind::OnlyIfNotSet)
+                .with_cmd(UpdateKind::OnlyIfNotSet),
+            proc_args.as_bytes(),
+        ));
+
+        assert_eq!(proc.exe, Some("/bin/bash".into()));
+        assert_eq!(proc.cmd, vec!["/bin/bash", "sleep 30"]);
+        assert!(proc.environ.is_empty());
+    }
+
+    #[test]
+    fn test_parse_process_info_cmd_apple_str() {
+        let mut proc = ProcessInner::new_empty(Pid::from_u32(12345));
+        let proc_args = "\u{4}\0\0\0/path/binary\0\0\0\0/path/binary\0\0--opt\0value\0\0\0\0\0\0\0pfz=0x012345678\0stack_guard=0x9abcdef012345678\0\0";
+
+        assert!(parse_process_info(
+            &mut proc,
+            ProcessRefreshKind::nothing()
+                .with_exe(UpdateKind::OnlyIfNotSet)
+                .with_environ(UpdateKind::OnlyIfNotSet)
+                .with_cmd(UpdateKind::OnlyIfNotSet),
+            proc_args.as_bytes(),
+        ));
+
+        assert_eq!(proc.exe, Some("/path/binary".into()));
+        assert_eq!(proc.cmd, vec!["/path/binary", "", "--opt", "value"]);
+        assert!(proc.environ.is_empty());
+    }
+
+    // not sure if this case can occur
+    #[test]
+    fn test_parse_process_info_cmd_env() {
+        let mut proc = ProcessInner::new_empty(Pid::from_u32(12345));
+        let proc_args = "\u{4}\0\0\0/path/binary\0\0\0\0/path/binary\0\0--opt\0value\0ENV1=env1\0ENV2=\0\0\0\0\0\0\0";
+
+        assert!(parse_process_info(
+            &mut proc,
+            ProcessRefreshKind::nothing()
+                .with_exe(UpdateKind::OnlyIfNotSet)
+                .with_environ(UpdateKind::OnlyIfNotSet)
+                .with_cmd(UpdateKind::OnlyIfNotSet),
+            proc_args.as_bytes(),
+        ));
+
+        assert_eq!(proc.exe, Some("/path/binary".into()));
+        assert_eq!(proc.cmd, vec!["/path/binary", "", "--opt", "value"]);
+        assert_eq!(proc.environ, vec!["ENV1=env1", "ENV2="]);
+    }
+
+    #[test]
+    fn test_parse_process_info_cmd_env_apple_str() {
+        // Normal
+        let mut proc = ProcessInner::new_empty(Pid::from_u32(12345));
+        let proc_args = "\u{4}\0\0\0/path/binary\0\0\0\0/path/binary\0\0--opt\0value\0ENV1=env1\0ENV2=\0\0\0\0\0\0\0pfz=0x012345678\0stack_guard=0x9abcdef012345678\0\0";
+
+        assert!(parse_process_info(
+            &mut proc,
+            ProcessRefreshKind::nothing()
+                .with_exe(UpdateKind::OnlyIfNotSet)
+                .with_environ(UpdateKind::OnlyIfNotSet)
+                .with_cmd(UpdateKind::OnlyIfNotSet),
+            proc_args.as_bytes(),
+        ));
+
+        assert_eq!(proc.exe, Some("/path/binary".into()));
+        assert_eq!(proc.cmd, vec!["/path/binary", "", "--opt", "value"]);
+        assert_eq!(proc.environ, vec!["ENV1=env1", "ENV2="]);
+
+        // Only one padding '\0'
+        let mut proc = ProcessInner::new_empty(Pid::from_u32(12345));
+        let proc_args = "\u{4}\0\0\0/path/binary\0\0\0\0/path/binary\0\0--opt\0onenullbyte\0ENV1=env1\0ENV2=\0pfz=0x012345678\0stack_guard=0x9abcdef012345678\0\0";
+
+        assert!(parse_process_info(
+            &mut proc,
+            ProcessRefreshKind::nothing()
+                .with_exe(UpdateKind::OnlyIfNotSet)
+                .with_environ(UpdateKind::OnlyIfNotSet)
+                .with_cmd(UpdateKind::OnlyIfNotSet),
+            proc_args.as_bytes(),
+        ));
+
+        assert_eq!(proc.exe, Some("/path/binary".into()));
+        assert_eq!(proc.cmd, vec!["/path/binary", "", "--opt", "onenullbyte"]);
+        assert_eq!(proc.environ, vec!["ENV1=env1", "ENV2="]);
+
+        // Real world example: Empty string as an environment variable.
+        let mut proc = ProcessInner::new_empty(Pid::from_u32(12345));
+        // When certain Apple strings are absent, they leave '\0' as well.
+        let proc_args = "\u{2}\0\0\0./test\0\0./test\0child\0A=a\0\0B=b\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0ptr_munge=\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0main_stack=\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0executable_file=0x1a01000010\0\0\0\0\0";
+
+        assert!(parse_process_info(
+            &mut proc,
+            ProcessRefreshKind::nothing()
+                .with_exe(UpdateKind::OnlyIfNotSet)
+                .with_environ(UpdateKind::OnlyIfNotSet)
+                .with_cmd(UpdateKind::OnlyIfNotSet),
+            proc_args.as_bytes(),
+        ));
+
+        assert_eq!(proc.exe, Some("./test".into()));
+        assert_eq!(proc.cmd, vec!["./test", "child"]);
+        assert_eq!(proc.environ, vec!["A=a", "B=b"]);
     }
 }
