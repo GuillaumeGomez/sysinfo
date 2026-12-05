@@ -48,7 +48,7 @@ cfg_select! {
     any(
         target_os = "macos", target_os = "ios",
         target_os = "linux", target_os = "android",
-        target_os = "freebsd", target_os = "netbsd") =>
+        target_os = "freebsd", target_os = "netbsd", target_os = "qnx") =>
     {
         mod unix;
         #[allow(unused_imports)]

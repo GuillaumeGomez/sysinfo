@@ -130,6 +130,7 @@ cfg_select! {
             target_os = "android",
             target_os = "macos",
             target_os = "ios",
+            target_os = "qnx",
         )
     ) => {
         uid!(libc::uid_t, std::str::FromStr);
