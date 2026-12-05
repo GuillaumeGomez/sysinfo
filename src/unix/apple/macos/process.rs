@@ -6,10 +6,11 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
-use libc::{c_int, c_void, kill};
+use libc::{CTL_KERN, KERN_PROC, KERN_PROC_PID, c_int, c_void, kill};
 
 use crate::{DiskUsage, Gid, Pid, Process, ProcessRefreshKind, ProcessStatus, Signal, Uid};
 
+use crate::sys::inner::ffi;
 use crate::sys::process::ThreadStatus;
 use crate::sys::system::Wrap;
 use crate::unix::utils::cstr_to_rust_with_size;
@@ -763,7 +764,7 @@ pub(crate) fn update_process(
 ) -> Result<Option<Process>, ()> {
     unsafe {
         if let Some(ref mut p) = (*wrap.0.get()).get_mut(&pid) {
-            let p = &mut p.inner;
+            let p: &mut ProcessInner = &mut p.inner;
 
             let mut extra_checked = false;
 
@@ -782,7 +783,44 @@ pub(crate) fn update_process(
                 if p.parent != parent {
                     p.parent = parent;
                 }
+
+                p.process_status = ProcessStatus::from(info.pbi_status);
             } else {
+                // Zombie processes aren't returned by PROC_PIDTBSDINFO.
+                let mut mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid.0];
+                let mut info = MaybeUninit::<ffi::kinfo_proc>::uninit();
+                let mut size = std::mem::size_of::<ffi::kinfo_proc>();
+
+                let ret = libc::sysctl(
+                    mib.as_mut_ptr(),
+                    mib.len() as _,
+                    info.as_mut_ptr() as _,
+                    &mut size,
+                    std::ptr::null_mut(),
+                    0,
+                );
+
+                if ret == 0
+                    && size == std::mem::size_of::<ffi::kinfo_proc>()
+                    && info.assume_init().kp_proc.p_stat as u32 == libc::SZOMB
+                {
+                    p.process_status = ProcessStatus::Zombie;
+                    p.status = None;
+
+                    p.cpu_usage = 0.;
+                    p.memory = 0;
+                    p.virtual_memory = 0;
+                    #[cfg(feature = "gpu")]
+                    {
+                        p.gpu_usage = None;
+                        p.gpu_instant = None;
+                    }
+
+                    p.updated = true;
+
+                    return Ok(None);
+                }
+
                 // Weird that we can't get this information. Sometimes, mac can list PIDs that do
                 // not exist anymore. So let's ensure that the process is actually still alive.
                 if !get_exe_and_name_backup(p, refresh_kind, true) {
