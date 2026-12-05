@@ -1,0 +1,93 @@
+// Take a look at the license at the top of the repository in the LICENSE file.
+
+pub(crate) mod utils;
+
+cfg_select! {
+    feature = "system" => {
+        pub mod cpu;
+        pub mod motherboard;
+        pub mod process;
+        pub mod product;
+        pub mod system;
+
+        pub(crate) use self::cpu::CpuInner;
+        pub(crate) use self::motherboard::MotherboardInner;
+        pub(crate) use self::process::ProcessInner;
+        pub(crate) use self::product::ProductInner;
+        pub use self::system::{MINIMUM_CPU_UPDATE_INTERVAL, SUPPORTED_SIGNALS};
+        pub(crate) use self::system::SystemInner;
+    }
+    _ => {}
+}
+cfg_select! {
+    feature = "disk" => {
+        pub mod disk;
+
+        pub(crate) use self::disk::DiskInner;
+        pub(crate) use crate::unix::DisksInner;
+    }
+    _ => {}
+}
+cfg_select! {
+    feature = "component" => {
+        pub mod component;
+
+        pub(crate) use self::component::{ComponentInner, ComponentsInner};
+    }
+    _ => {}
+}
+cfg_select! {
+    feature = "gpu" => {
+        #[path = "../../unknown/gpu.rs"]
+        pub mod gpu;
+
+        pub(crate) use self::gpu::{GpuInner, GpusInner};
+    }
+    _ => {}
+}
+cfg_select! {
+    feature = "network" => {
+        pub mod network;
+
+        pub(crate) use self::network::{NetworkDataInner, NetworksInner};
+    }
+    _ => {}
+}
+cfg_select! {
+    feature = "user" => {
+        pub(crate) use crate::unix::groups::{get_groups, new_groups};
+        pub(crate) use crate::unix::users::{UserInner, get_users, new_users};
+    }
+    _ => {}
+}
+
+#[cfg(any(feature = "disk", feature = "system", feature = "network"))]
+pub mod ffi;
+
+#[cfg(all(test, any(feature = "disk", feature = "system", feature = "network")))]
+#[path = "tests/qnx_layout.rs"]
+mod qnx_layout_tests;
+
+#[cfg(all(test, any(feature = "disk", feature = "system", feature = "network")))]
+#[path = "tests/qnx_live.rs"]
+mod qnx_live_tests;
+
+// Make formattable by rustfmt.
+#[cfg(any())]
+mod component;
+#[cfg(any())]
+mod cpu;
+#[cfg(any())]
+mod disk;
+#[cfg(any())]
+mod ffi;
+#[cfg(any())]
+mod motherboard;
+#[cfg(any())]
+mod network;
+#[cfg(any())]
+mod process;
+#[cfg(any())]
+mod product;
+#[cfg(any())]
+mod system;
