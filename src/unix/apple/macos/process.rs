@@ -5,14 +5,53 @@ use std::mem::{self, MaybeUninit};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+use std::time::Instant;
 
 use libc::{c_int, c_void, kill};
 
-use crate::{DiskUsage, Gid, Pid, Process, ProcessRefreshKind, ProcessStatus, Signal, Uid};
+use crate::{
+    DiskUsage, Gid, MINIMUM_CPU_UPDATE_INTERVAL, Pid, Process, ProcessRefreshKind, ProcessStatus,
+    Signal, Uid,
+};
 
 use crate::sys::process::ThreadStatus;
 use crate::sys::system::Wrap;
 use crate::unix::utils::cstr_to_rust_with_size;
+
+struct ProcessCpuSample {
+    total_ticks: u64,
+    sampled_at: Instant,
+}
+
+#[derive(Default)]
+struct ProcessCpuUsage {
+    baseline: Option<ProcessCpuSample>,
+    percentage: f32,
+    accumulated_cpu_time: u64,
+}
+
+impl ProcessCpuUsage {
+    fn update(&mut self, sample: Option<ProcessCpuSample>, timebase_to_ms: f64) {
+        let Some(sample) = sample else {
+            self.percentage = 0.;
+            return;
+        };
+
+        self.accumulated_cpu_time = (sample.total_ticks as f64 * timebase_to_ms) as u64;
+        if let Some(previous) = &self.baseline {
+            let elapsed = sample.sampled_at.duration_since(previous.sampled_at);
+            if elapsed < MINIMUM_CPU_UPDATE_INTERVAL {
+                return;
+            }
+
+            let cpu_time_ms =
+                sample.total_ticks.saturating_sub(previous.total_ticks) as f64 * timebase_to_ms;
+            let elapsed_ms = elapsed.as_secs_f64() * 1_000.;
+            self.percentage = (cpu_time_ms / elapsed_ms * 100.) as f32;
+        }
+        self.baseline = Some(sample);
+    }
+}
 
 pub(crate) struct ProcessInner {
     pub(crate) name: OsString,
@@ -25,12 +64,10 @@ pub(crate) struct ProcessInner {
     pub(crate) root: Option<PathBuf>,
     pub(crate) memory: u64,
     pub(crate) virtual_memory: u64,
-    old_utime: u64,
-    old_stime: u64,
+    cpu_usage: ProcessCpuUsage,
     start_time: u64,
     run_time: u64,
     pub(crate) updated: bool,
-    cpu_usage: f32,
     user_id: Option<Uid>,
     effective_user_id: Option<Uid>,
     group_id: Option<Gid>,
@@ -45,7 +82,6 @@ pub(crate) struct ProcessInner {
     pub(crate) old_written_bytes: u64,
     pub(crate) read_bytes: u64,
     pub(crate) written_bytes: u64,
-    accumulated_cpu_time: u64,
     exists: bool,
     #[cfg(feature = "gpu")]
     pub(crate) gpu_usage: Option<f32>,
@@ -72,9 +108,7 @@ impl ProcessInner {
             root: None,
             memory: 0,
             virtual_memory: 0,
-            cpu_usage: 0.,
-            old_utime: 0,
-            old_stime: 0,
+            cpu_usage: ProcessCpuUsage::default(),
             updated: true,
             start_time: 0,
             run_time: 0,
@@ -88,7 +122,6 @@ impl ProcessInner {
             old_written_bytes: 0,
             read_bytes: 0,
             written_bytes: 0,
-            accumulated_cpu_time: 0,
             exists: true,
             #[cfg(feature = "gpu")]
             gpu_usage: None,
@@ -111,9 +144,7 @@ impl ProcessInner {
             root: None,
             memory: 0,
             virtual_memory: 0,
-            cpu_usage: 0.,
-            old_utime: 0,
-            old_stime: 0,
+            cpu_usage: ProcessCpuUsage::default(),
             updated: true,
             start_time,
             run_time,
@@ -127,7 +158,6 @@ impl ProcessInner {
             old_written_bytes: 0,
             read_bytes: 0,
             written_bytes: 0,
-            accumulated_cpu_time: 0,
             exists: true,
             #[cfg(feature = "gpu")]
             gpu_usage: None,
@@ -203,11 +233,30 @@ impl ProcessInner {
     }
 
     pub(crate) fn cpu_usage(&self) -> f32 {
-        self.cpu_usage
+        self.cpu_usage.percentage
     }
 
     pub(crate) fn accumulated_cpu_time(&self) -> u64 {
-        self.accumulated_cpu_time
+        self.cpu_usage.accumulated_cpu_time
+    }
+
+    fn refresh_task_info(&mut self, refresh_kind: ProcessRefreshKind, timebase_to_ms: f64) {
+        if !refresh_kind.cpu() && !refresh_kind.memory() {
+            return;
+        }
+
+        let task_info = get_task_info(self.pid);
+        if refresh_kind.cpu() {
+            let sample = task_info.as_ref().map(|info| ProcessCpuSample {
+                total_ticks: info.pti_total_user.saturating_add(info.pti_total_system),
+                sampled_at: Instant::now(),
+            });
+            self.cpu_usage.update(sample, timebase_to_ms);
+        }
+        if refresh_kind.memory() {
+            self.memory = task_info.as_ref().map_or(0, |info| info.pti_resident_size);
+            self.virtual_memory = task_info.as_ref().map_or(0, |info| info.pti_virtual_size);
+        }
     }
 
     pub(crate) fn disk_usage(&self) -> DiskUsage {
@@ -327,71 +376,22 @@ impl ProcessInner {
     }
 }
 
-#[allow(deprecated)] // Because of libc::mach_absolute_time.
-pub(crate) fn compute_cpu_usage(
-    p: &mut ProcessInner,
-    task_info: libc::proc_taskinfo,
-    system_time: u64,
-    user_time: u64,
-    time_interval: Option<f64>,
-) {
-    if let Some(time_interval) = time_interval {
-        let total_existing_time = p.old_stime.saturating_add(p.old_utime);
-        if time_interval > 0.000001 && total_existing_time > 0 {
-            let total_current_time = task_info
-                .pti_total_system
-                .saturating_add(task_info.pti_total_user);
-
-            let total_time_diff = total_current_time.saturating_sub(total_existing_time);
-            if total_time_diff > 0 {
-                p.cpu_usage = (total_time_diff as f64 / time_interval * 100.) as f32;
-            }
-        }
-        p.old_stime = task_info.pti_total_system;
-        p.old_utime = task_info.pti_total_user;
-    } else {
-        unsafe {
-            // This is the "backup way" of CPU computation.
-            let time = libc::mach_absolute_time();
-            let task_time = user_time
-                .saturating_add(system_time)
-                .saturating_add(task_info.pti_total_user)
-                .saturating_add(task_info.pti_total_system);
-
-            let system_time_delta = if task_time < p.old_utime {
-                task_time
-            } else {
-                task_time.saturating_sub(p.old_utime)
-            };
-            let time_delta = if time < p.old_stime {
-                time
-            } else {
-                time.saturating_sub(p.old_stime)
-            };
-            p.old_utime = task_time;
-            p.old_stime = time;
-            p.cpu_usage = if time_delta == 0 {
-                0f32
-            } else {
-                (system_time_delta as f64 * 100f64 / time_delta as f64) as f32
-            };
-        }
-    }
-}
-
-unsafe fn get_task_info(pid: Pid) -> libc::proc_taskinfo {
+fn get_task_info(pid: Pid) -> Option<libc::proc_taskinfo> {
+    let mut task_info = MaybeUninit::<libc::proc_taskinfo>::uninit();
+    let size = mem::size_of::<libc::proc_taskinfo>() as c_int;
     unsafe {
-        let mut task_info = mem::zeroed::<libc::proc_taskinfo>();
-        // If it doesn't work, we just don't have memory information for this process
-        // so it's "fine".
-        libc::proc_pidinfo(
+        let read = libc::proc_pidinfo(
             pid.0,
             libc::PROC_PIDTASKINFO,
             0,
-            &mut task_info as *mut libc::proc_taskinfo as *mut c_void,
-            mem::size_of::<libc::proc_taskinfo>() as _,
+            task_info.as_mut_ptr().cast(),
+            size,
         );
-        task_info
+        if read == size {
+            Some(task_info.assume_init())
+        } else {
+            None
+        }
     }
 }
 
@@ -477,23 +477,7 @@ unsafe fn create_new_process(
         }
         get_cwd_root(&mut p, refresh_kind);
 
-        if refresh_kind.cpu() || refresh_kind.memory() {
-            let task_info = get_task_info(pid);
-
-            p.old_stime = task_info.pti_total_system;
-            p.old_utime = task_info.pti_total_user;
-            if refresh_kind.cpu() {
-                p.accumulated_cpu_time = (task_info
-                    .pti_total_user
-                    .saturating_add(task_info.pti_total_system)
-                    as f64
-                    * timebase_to_ms) as u64;
-            }
-            if refresh_kind.memory() {
-                p.memory = task_info.pti_resident_size;
-                p.virtual_memory = task_info.pti_virtual_size;
-            }
-        }
+        p.refresh_task_info(refresh_kind, timebase_to_ms);
 
         p.user_id = Some(Uid(info.pbi_ruid));
         p.effective_user_id = Some(Uid(info.pbi_uid));
@@ -755,7 +739,6 @@ fn get_environ(environ: &mut Vec<OsString>, mut data: &[u8]) {
 pub(crate) fn update_process(
     wrap: &Wrap,
     pid: Pid,
-    time_interval: Option<f64>,
     now: u64,
     refresh_kind: ProcessRefreshKind,
     check_if_alive: bool,
@@ -803,7 +786,7 @@ pub(crate) fn update_process(
             }
 
             let mut thread_info = mem::zeroed::<libc::proc_threadinfo>();
-            let (user_time, system_time, thread_status) = if libc::proc_pidinfo(
+            let thread_status = if libc::proc_pidinfo(
                 pid.0,
                 libc::PROC_PIDTHREADINFO,
                 0,
@@ -811,38 +794,16 @@ pub(crate) fn update_process(
                 mem::size_of::<libc::proc_threadinfo>() as _,
             ) != 0
             {
-                (
-                    thread_info.pth_user_time,
-                    thread_info.pth_system_time,
-                    Some(ThreadStatus::from(thread_info.pth_run_state)),
-                )
+                Some(ThreadStatus::from(thread_info.pth_run_state))
+            } else if check_if_pid_is_alive(pid, check_if_alive) {
+                Some(ThreadStatus::Running)
             } else {
-                // It very likely means that the process is dead...
-                if check_if_pid_is_alive(pid, check_if_alive) {
-                    (0, 0, Some(ThreadStatus::Running))
-                } else {
-                    return Err(());
-                }
+                return Err(());
             };
             p.status = thread_status;
             p.run_time = now.saturating_sub(p.start_time);
 
-            if refresh_kind.cpu() || refresh_kind.memory() {
-                let task_info = get_task_info(pid);
-
-                if refresh_kind.cpu() {
-                    compute_cpu_usage(p, task_info, system_time, user_time, time_interval);
-                    p.accumulated_cpu_time = (task_info
-                        .pti_total_user
-                        .saturating_add(task_info.pti_total_system)
-                        as f64
-                        * timebase_to_ms) as u64;
-                }
-                if refresh_kind.memory() {
-                    p.memory = task_info.pti_resident_size;
-                    p.virtual_memory = task_info.pti_virtual_size;
-                }
-            }
+            p.refresh_task_info(refresh_kind, timebase_to_ms);
             p.updated = true;
             Ok(None)
         } else {
@@ -892,5 +853,79 @@ pub(crate) fn get_proc_list() -> Option<Vec<Pid>> {
             pids.set_len(x as usize);
             Some(pids)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::time::Duration;
+
+    fn cpu_usage_after_samples<const N: usize>(
+        samples: [(u64, Option<u64>); N],
+    ) -> [(u64, f32); N] {
+        let start = Instant::now();
+        let mut usage = ProcessCpuUsage::default();
+
+        samples.map(|(elapsed_ms, total_ticks)| {
+            let sample = total_ticks.map(|total_ticks| ProcessCpuSample {
+                total_ticks,
+                sampled_at: start + Duration::from_millis(elapsed_ms),
+            });
+            usage.update(sample, 0.5);
+            (usage.accumulated_cpu_time, usage.percentage)
+        })
+    }
+
+    #[test]
+    fn process_cpu_usage_clears_on_idle_sample() {
+        assert_eq!(
+            cpu_usage_after_samples([(0, Some(0)), (200, Some(100)), (400, Some(100))]),
+            [(0, 0.), (50, 25.), (50, 0.)]
+        );
+    }
+
+    #[test]
+    fn process_cpu_usage_reports_zero_on_failed_read() {
+        assert_eq!(
+            cpu_usage_after_samples([
+                (0, Some(100)),
+                (200, Some(200)),
+                (400, None),
+                (600, Some(600))
+            ]),
+            [(50, 0.), (100, 25.), (100, 0.), (300, 50.)]
+        );
+    }
+
+    #[test]
+    fn process_cpu_usage_preserves_baseline_on_rapid_refreshes() {
+        assert_eq!(
+            cpu_usage_after_samples([
+                (0, Some(100)),
+                (200, Some(200)),
+                (210, Some(200)),
+                (250, Some(250)),
+                (399, Some(375)),
+                (400, Some(400)),
+            ]),
+            [
+                (50, 0.),
+                (100, 25.),
+                (100, 25.),
+                (125, 25.),
+                (187, 25.),
+                (200, 50.)
+            ]
+        );
+    }
+
+    #[test]
+    fn process_cpu_usage_uses_the_full_elapsed_interval() {
+        assert_eq!(
+            cpu_usage_after_samples([(0, Some(100)), (1_000, Some(1_600))]),
+            [(50, 0.), (800, 75.)]
+        );
     }
 }
