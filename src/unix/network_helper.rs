@@ -95,6 +95,14 @@ impl InterfaceAddressHelper {
             .unwrap_or(0)
     }
 
+    pub(crate) fn ifaddrs(&self) -> Option<*const libc::ifaddrs> {
+        if self.ifap.is_null() {
+            None
+        } else {
+            Some(self.ifap.cast())
+        }
+    }
+
     pub(crate) fn mac_addr(&self) -> Option<MacAddr> {
         // Safety: We assume that addr is valid for the lifetime of this body, and is not mutated.
         let addr_ref: &libc::ifaddrs = unsafe { &*self.ifap };
@@ -128,7 +136,8 @@ impl<'a> Iterator for InterfaceAddressIterator<'a> {
     target_os = "macos",
     target_os = "freebsd",
     target_os = "netbsd",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "qnx"
 ))]
 impl From<&libc::sockaddr_dl> for MacAddr {
     fn from(value: &libc::sockaddr_dl) -> Self {
@@ -136,7 +145,7 @@ impl From<&libc::sockaddr_dl> for MacAddr {
         // interface name length, NO trailing 0
         let sdl_nlen = value.sdl_nlen as usize;
         // make sure that it is never out of bound
-        if sdl_nlen + 5 < 12 {
+        if sdl_nlen + 5 < sdl_data.len() {
             MacAddr([
                 sdl_data[sdl_nlen] as u8,
                 sdl_data[sdl_nlen + 1] as u8,
@@ -155,7 +164,8 @@ impl From<&libc::sockaddr_dl> for MacAddr {
     target_os = "macos",
     target_os = "freebsd",
     target_os = "netbsd",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "qnx"
 ))]
 unsafe fn parse_interface_address(ifap: &libc::ifaddrs) -> Option<MacAddr> {
     let sock_addr = ifap.ifa_addr;
