@@ -104,13 +104,22 @@ fn boot_time_from_clocks() -> Result<u64, Error> {
         if libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut up) == 0
             && libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) == 0
         {
-            Ok((now.tv_sec as u64).saturating_sub(up.tv_sec as u64))
+            Ok(whole_seconds_between(up, now))
         } else {
             Err(Error::from(
                 "clock_gettime failed: boot time cannot be retrieved",
             ))
         }
     }
+}
+
+/// Returns the whole seconds elapsed from `start` to `end`. The nanoseconds are taken into account
+/// before truncating, otherwise the result can be one second too big.
+fn whole_seconds_between(start: libc::timespec, end: libc::timespec) -> u64 {
+    let borrow = end.tv_nsec < start.tv_nsec;
+    (end.tv_sec as u64)
+        .saturating_sub(start.tv_sec as u64)
+        .saturating_sub(borrow as u64)
 }
 
 pub(crate) struct SystemInfo {
@@ -903,7 +912,22 @@ DISTRIB_DESCRIPTION="Ubuntu 20.10"
 
 #[cfg(test)]
 mod boot_time_tests {
-    use super::boot_time_from_clocks;
+    use super::{boot_time_from_clocks, whole_seconds_between};
+
+    #[test]
+    fn test_whole_seconds_between_uses_nanoseconds() {
+        let timespec = |sec, nsec| {
+            let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+            t.tv_sec = sec;
+            t.tv_nsec = nsec;
+            t
+        };
+        let up = timespec(100, 700_000_000);
+        // 899.5 seconds: the nanoseconds have to be borrowed from the seconds.
+        assert_eq!(whole_seconds_between(up, timespec(1_000, 200_000_000)), 899);
+        assert_eq!(whole_seconds_between(up, timespec(1_000, 700_000_000)), 900);
+        assert_eq!(whole_seconds_between(up, timespec(1_000, 900_000_000)), 900);
+    }
 
     #[test]
     fn test_boot_time_from_clocks_is_an_epoch_time() {
