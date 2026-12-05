@@ -3,7 +3,9 @@
 #![cfg(feature = "system")]
 
 use bstr::ByteSlice;
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System, UpdateKind};
+use sysinfo::{
+    Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, RefreshKind, System, UpdateKind,
+};
 
 macro_rules! start_proc {
     ($time:literal, $name:literal) => {
@@ -709,6 +711,61 @@ fn test_process_iterator_lifetimes() {
         process = s.processes_by_name("".as_ref()).next();
     }
     process.unwrap();
+}
+
+#[test]
+#[cfg(not(target_os = "windows"))]
+fn test_process_status() {
+    if cfg!(feature = "apple-sandbox") {
+        return;
+    }
+
+    let Ok(mut sys) = System::new_with_specifics(
+        RefreshKind::nothing().with_processes(ProcessRefreshKind::nothing()),
+    ) else {
+        return;
+    };
+
+    let mut child = start_proc!("30", "ProcessStatus");
+    let pid = child.id();
+    let sys_pid = Pid::from_u32(pid);
+
+    sys.refresh_processes(ProcessesToUpdate::Some(&[sys_pid]), true);
+    assert_eq!(
+        sys.process(sys_pid).map(|p| p.status()),
+        Some(ProcessStatus::Run)
+    );
+
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) }, 0);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    sys.refresh_processes(ProcessesToUpdate::Some(&[sys_pid]), true);
+    assert_eq!(
+        sys.process(sys_pid).map(|p| p.status()),
+        Some(ProcessStatus::Stop)
+    );
+
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGCONT) }, 0);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    sys.refresh_processes(ProcessesToUpdate::Some(&[sys_pid]), true);
+    assert_eq!(
+        sys.process(sys_pid).map(|p| p.status()),
+        Some(ProcessStatus::Run)
+    );
+
+    child.kill().expect("Child process should be killed");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    sys.refresh_processes(ProcessesToUpdate::Some(&[sys_pid]), true);
+    assert_eq!(
+        sys.process(sys_pid).map(|p| p.status()),
+        Some(ProcessStatus::Zombie)
+    );
+
+    child
+        .wait()
+        .expect("Child process should be waiting to be reaped");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    sys.refresh_processes(ProcessesToUpdate::Some(&[sys_pid]), true);
+    assert_eq!(sys.process(sys_pid).map(|p| p.status()), None);
 }
 
 // Regression test for <https://github.com/GuillaumeGomez/sysinfo/issues/918>.
