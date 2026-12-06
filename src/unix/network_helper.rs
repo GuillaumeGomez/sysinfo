@@ -95,6 +95,7 @@ impl InterfaceAddressHelper {
             .unwrap_or(0)
     }
 
+    #[cfg(target_os = "nto")]
     pub(crate) fn ifaddrs(&self) -> Option<*const libc::ifaddrs> {
         if self.ifap.is_null() {
             None
