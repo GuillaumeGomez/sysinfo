@@ -42,7 +42,7 @@ pub(crate) fn cstr_to_rust_with_size(
         all(target_os = "macos", feature = "apple-sandbox",)
     ))
 ))]
-#[cfg_attr(target_os = "qnx", allow(dead_code))]
+#[cfg_attr(target_os = "nto", allow(dead_code))]
 pub(crate) fn wait_process(pid: crate::Pid) -> Option<std::process::ExitStatus> {
     use std::os::unix::process::ExitStatusExt;
 

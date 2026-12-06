@@ -19,7 +19,7 @@ cfg_select! {
         #[allow(unused_imports)]
         pub(crate) use libc::__errno_location as libc_errno;
     }
-    target_os = "qnx" => {
+    target_os = "nto" => {
         pub(crate) mod qnx;
         pub(crate) use qnx as sys;
 

@@ -2248,7 +2248,7 @@ impl Process {
     pub fn tasks(&self) -> Option<&HashSet<Pid>> {
         cfg_select! {
             all(
-                any(target_os = "linux", target_os = "android", target_os = "qnx"),
+                any(target_os = "linux", target_os = "android", target_os = "nto"),
                 not(feature = "unknown-ci")
             ) => {
                 self.inner.tasks.as_ref()
@@ -2469,7 +2469,7 @@ cfg_select! {
             target_os = "android",
             target_os = "macos",
             target_os = "ios",
-            target_os = "qnx",
+            target_os = "nto",
         )
     ) => {
         use libc::pid_t;
@@ -2966,7 +2966,7 @@ pub fn get_current_pid() -> Result<Pid, Error> {
             target_os = "android",
             target_os = "macos",
             target_os = "ios",
-            target_os = "qnx",
+            target_os = "nto",
         ) => {
             fn inner() -> Result<Pid, Error> {
                 unsafe { Ok(Pid(libc::getpid())) }

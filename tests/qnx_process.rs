@@ -1,6 +1,6 @@
 // Take a look at the license at the top of the repository in the LICENSE file.
 
-#![cfg(all(feature = "system", target_os = "qnx"))]
+#![cfg(all(feature = "system", target_os = "nto"))]
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 

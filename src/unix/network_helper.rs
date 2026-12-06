@@ -137,7 +137,7 @@ impl<'a> Iterator for InterfaceAddressIterator<'a> {
     target_os = "freebsd",
     target_os = "netbsd",
     target_os = "ios",
-    target_os = "qnx"
+    target_os = "nto"
 ))]
 impl From<&libc::sockaddr_dl> for MacAddr {
     fn from(value: &libc::sockaddr_dl) -> Self {
@@ -165,7 +165,7 @@ impl From<&libc::sockaddr_dl> for MacAddr {
     target_os = "freebsd",
     target_os = "netbsd",
     target_os = "ios",
-    target_os = "qnx"
+    target_os = "nto"
 ))]
 unsafe fn parse_interface_address(ifap: &libc::ifaddrs) -> Option<MacAddr> {
     let sock_addr = ifap.ifa_addr;

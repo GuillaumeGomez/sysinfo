@@ -27,7 +27,7 @@ macro_rules! declare_signals {
         }
 
         #[inline]
-        #[cfg_attr(target_os = "qnx", allow(dead_code))]
+        #[cfg_attr(target_os = "nto", allow(dead_code))]
         pub(crate) fn convert_signal(s: Signal) -> Option<$kind> {
             match s {
                 $(Signal::$signal => Some($map),)*
@@ -44,7 +44,7 @@ macro_rules! declare_signals {
         }
 
         #[inline]
-        #[cfg_attr(target_os = "qnx", allow(dead_code))]
+        #[cfg_attr(target_os = "nto", allow(dead_code))]
         pub(crate) fn convert_signal(s: Signal) -> Option<$kind> {
             match s {
                 $(Signal::$signal => Some($map),)*
