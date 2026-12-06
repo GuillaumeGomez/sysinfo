@@ -85,7 +85,7 @@ pub(crate) struct SystemInner {
     page_size_b: u64,
     port: mach_port_t,
     #[cfg(all(target_os = "macos", not(feature = "apple-sandbox")))]
-    clock_info: Option<crate::sys::macos::system::SystemTimeInfo>,
+    process_timebase_to_ms: f64,
     cpus: CpusWrapper,
 }
 
@@ -146,7 +146,7 @@ impl SystemInner {
                 page_size_b: sysconf(_SC_PAGESIZE) as _,
                 port,
                 #[cfg(all(target_os = "macos", not(feature = "apple-sandbox")))]
-                clock_info: crate::sys::macos::system::SystemTimeInfo::new(port),
+                process_timebase_to_ms: crate::sys::macos::system::timebase_to_ms(),
                 cpus: CpusWrapper::new(),
             })
         }
@@ -274,13 +274,7 @@ impl SystemInner {
 
             let nb_updated = AtomicUsize::new(0);
             let now = get_now();
-            let port = self.port;
-            let time_interval = self.clock_info.as_mut().map(|c| c.get_time_interval(port));
-            let timebase_to_ms = self
-                .clock_info
-                .as_ref()
-                .map(|c| c.timebase_to_ms)
-                .unwrap_or_default();
+            let timebase_to_ms = self.process_timebase_to_ms;
             let entries: Vec<Process> = {
                 let wrap = &Wrap(UnsafeCell::new(&mut self.process_list));
 
@@ -293,16 +287,8 @@ impl SystemInner {
                             return None;
                         }
                         nb_updated.fetch_add(1, Ordering::Relaxed);
-                        update_process(
-                            wrap,
-                            pid,
-                            time_interval,
-                            now,
-                            refresh_kind,
-                            false,
-                            timebase_to_ms,
-                        )
-                        .unwrap_or_default()
+                        update_process(wrap, pid, now, refresh_kind, false, timebase_to_ms)
+                            .unwrap_or_default()
                     })
                     .collect()
             };
