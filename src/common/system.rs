@@ -2225,7 +2225,11 @@ impl Process {
 
     /// Tasks run by this process. If there are none, returns `None`.
     ///
-    /// ⚠️ This method always returns `None` on other platforms than Linux.
+    /// On Linux, task IDs are process IDs and can be looked up in [`System`]. On QNX, thread IDs
+    /// are unique only within their process, so they identify threads relative to this process and
+    /// cannot be looked up with [`System::process`].
+    ///
+    /// ⚠️ This method always returns `None` on other platforms than Linux and QNX.
     ///
     /// ```no_run
     /// use sysinfo::{Pid, System};
@@ -2236,9 +2240,7 @@ impl Process {
     ///     if let Some(tasks) = process.tasks() {
     ///         println!("Listing tasks for process {:?}", process.pid());
     ///         for task_pid in tasks {
-    ///             if let Some(task) = s.process(*task_pid) {
-    ///                 println!("Task {:?}: {:?}", task.pid(), task.name());
-    ///             }
+    ///             println!("Task {task_pid:?}");
     ///         }
     ///     }
     /// }
@@ -2246,7 +2248,7 @@ impl Process {
     pub fn tasks(&self) -> Option<&HashSet<Pid>> {
         cfg_select! {
             all(
-                any(target_os = "linux", target_os = "android"),
+                any(target_os = "linux", target_os = "android", target_os = "nto"),
                 not(feature = "unknown-ci")
             ) => {
                 self.inner.tasks.as_ref()
@@ -2467,6 +2469,7 @@ cfg_select! {
             target_os = "android",
             target_os = "macos",
             target_os = "ios",
+            target_os = "nto",
         )
     ) => {
         use libc::pid_t;
@@ -2963,6 +2966,7 @@ pub fn get_current_pid() -> Result<Pid, Error> {
             target_os = "android",
             target_os = "macos",
             target_os = "ios",
+            target_os = "nto",
         ) => {
             fn inner() -> Result<Pid, Error> {
                 unsafe { Ok(Pid(libc::getpid())) }

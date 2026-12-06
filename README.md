@@ -13,6 +13,7 @@ It currently supports the following OSes (alphabetically sorted):
  * Linux
  * macOS
  * Raspberry Pi
+ * QNX
  * Windows
 
 You can still compile and use `sysinfo` on non-supported OSes, it'll simply do nothing.
