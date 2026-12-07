@@ -271,11 +271,21 @@ impl ProcessInner {
     }
 
     pub(crate) fn user_id(&self) -> Option<&Uid> {
-        self.user_id.as_ref()
+        if self.user_id == Some(Uid(u32::MAX - 1)) {
+            // "nobody" uid
+            None
+        } else {
+            self.user_id.as_ref()
+        }
     }
 
     pub(crate) fn effective_user_id(&self) -> Option<&Uid> {
-        self.effective_user_id.as_ref()
+        if self.effective_user_id == Some(Uid(u32::MAX - 1)) {
+            // "nobody" uid
+            None
+        } else {
+            self.effective_user_id.as_ref()
+        }
     }
 
     pub(crate) fn group_id(&self) -> Option<Gid> {
