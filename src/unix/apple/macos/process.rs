@@ -271,21 +271,11 @@ impl ProcessInner {
     }
 
     pub(crate) fn user_id(&self) -> Option<&Uid> {
-        if self.user_id == Some(Uid(u32::MAX - 1)) {
-            // "nobody" uid
-            None
-        } else {
-            self.user_id.as_ref()
-        }
+        self.user_id.as_ref()
     }
 
     pub(crate) fn effective_user_id(&self) -> Option<&Uid> {
-        if self.effective_user_id == Some(Uid(u32::MAX - 1)) {
-            // "nobody" uid
-            None
-        } else {
-            self.effective_user_id.as_ref()
-        }
+        self.effective_user_id.as_ref()
     }
 
     pub(crate) fn group_id(&self) -> Option<Gid> {
@@ -356,7 +346,7 @@ impl ProcessInner {
             return None;
         }
 
-        Some(buffer_filled_bytes as usize / std::mem::size_of::<libc::proc_fdinfo>())
+        Some(buffer_filled_bytes as usize / size_of::<libc::proc_fdinfo>())
     }
 
     #[cfg(feature = "gpu")]
@@ -430,7 +420,7 @@ fn get_kinfo_proc(pid: Pid) -> Option<ffi::kinfo_proc> {
     unsafe {
         let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid.0];
         let mut info = MaybeUninit::<ffi::kinfo_proc>::uninit();
-        let mut size = std::mem::size_of::<ffi::kinfo_proc>();
+        let mut size = size_of::<ffi::kinfo_proc>();
 
         let ret = libc::sysctl(
             mib.as_mut_ptr(),
@@ -441,7 +431,7 @@ fn get_kinfo_proc(pid: Pid) -> Option<ffi::kinfo_proc> {
             0,
         );
 
-        if ret == 0 && size == std::mem::size_of::<ffi::kinfo_proc>() {
+        if ret == 0 && size == size_of::<ffi::kinfo_proc>() {
             Some(info.assume_init())
         } else {
             None
@@ -501,7 +491,9 @@ unsafe fn create_new_process(
         p.group_id = Some(Gid(info.kp_eproc.e_pcred.p_rgid));
         p.effective_group_id = Some(Gid(info.kp_eproc.e_ucred.cr_groups[0]));
         p.process_status = ProcessStatus::from(info.kp_proc.p_stat as u32);
+
         p.status = get_thread_status(pid);
+
         if refresh_kind.disk_usage() {
             update_proc_disk_activity(&mut p);
         }
@@ -827,12 +819,13 @@ fn get_thread_status(pid: Pid) -> Option<ThreadStatus> {
     unsafe {
         let mut handles = vec![0u64; 64]; // It seems that PROC_PIDLISTTHREADS doesn't have zero-size query.
         loop {
+            retry_eintr!(@reset_errno);
             let nbytes = libc::proc_pidinfo(
                 pid.0,
                 ffi::PROC_PIDLISTTHREADS,
                 0,
                 handles.as_mut_ptr() as *mut c_void,
-                (handles.len() * std::mem::size_of::<u64>()) as c_int,
+                (handles.len() * size_of::<u64>()) as c_int,
             );
             if nbytes <= 0 {
                 if *libc_errno() == libc::ENOMEM {
@@ -843,7 +836,14 @@ fn get_thread_status(pid: Pid) -> Option<ThreadStatus> {
                     return None;
                 }
             }
-            handles.truncate(nbytes as usize / std::mem::size_of::<u64>());
+
+            if nbytes as usize / size_of::<u64>() == handles.len() {
+                // Might be truncated.
+                handles.resize(handles.len() * 2, 0);
+                continue;
+            }
+
+            handles.truncate(nbytes as usize / size_of::<u64>());
 
             let mut status = None;
 
@@ -854,9 +854,9 @@ fn get_thread_status(pid: Pid) -> Option<ThreadStatus> {
                     libc::PROC_PIDTHREADINFO,
                     handle,
                     info.as_mut_ptr() as _,
-                    std::mem::size_of::<libc::proc_threadinfo>() as c_int,
+                    size_of::<libc::proc_threadinfo>() as c_int,
                 );
-                if ret <= 0 {
+                if ret != size_of::<libc::proc_threadinfo>() as c_int {
                     // The thread probably exited
                     continue;
                 }
@@ -864,7 +864,11 @@ fn get_thread_status(pid: Pid) -> Option<ThreadStatus> {
                 let info = info.assume_init();
 
                 let curr = ThreadStatus::from(info.pth_run_state);
-                if status.is_none_or(|s| thread_state_order(s) < thread_state_order(curr)) {
+                if status.is_none_or(|s| thread_state_order(curr) < thread_state_order(s)) {
+                    if curr == ThreadStatus::Running {
+                        return Some(ThreadStatus::Running);
+                    }
+
                     status = Some(curr);
                 }
             }
@@ -1006,5 +1010,43 @@ mod tests {
             cpu_usage_after_samples([(0, Some(100)), (1_000, Some(1_600))]),
             [(50, 0.), (800, 75.)]
         );
+    }
+
+    #[test]
+    #[cfg(all(feature = "system", not(feature = "apple-sandbox")))]
+    fn test_kinfo_proc_binding() {
+        let pid = crate::get_current_pid().unwrap();
+        let mut mib = [
+            libc::CTL_KERN,
+            libc::KERN_PROC,
+            libc::KERN_PROC_PID,
+            pid.as_u32() as _,
+        ];
+        // We make a buffer bigger just in case...
+        let mut buf = [0u8; size_of::<ffi::kinfo_proc>() * 3];
+        let mut size = buf.len();
+        let ret = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as _,
+                buf.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(ret, 0);
+        // If both sizes match, we're mostly done.
+        assert_eq!(size, std::mem::size_of::<ffi::kinfo_proc>());
+
+        // Just to confirm (a little) field order and size.
+        let info = get_kinfo_proc(pid).expect("kinfo_proc for self");
+        unsafe {
+            assert_eq!(info.kp_proc.p_pid, pid.0);
+            assert_eq!(info.kp_eproc.e_ppid, libc::getppid());
+            assert_eq!(info.kp_eproc.e_pcred.p_ruid, libc::getuid());
+            assert_eq!(info.kp_eproc.e_ucred.cr_uid, libc::geteuid());
+            assert_eq!(info.kp_eproc.e_pcred.p_rgid, libc::getgid());
+        }
     }
 }
