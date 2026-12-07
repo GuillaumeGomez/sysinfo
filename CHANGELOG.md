@@ -1,3 +1,7 @@
+# Unreleased
+
+ * Add QNX 8.0 support for system, process, disk, and network information.
+
 # 0.40.5
 
  * macOS: Fix build on older macOS versions.

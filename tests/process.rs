@@ -27,7 +27,7 @@ macro_rules! start_proc {
 
 #[test]
 fn test_cwd() {
-    if cfg!(feature = "apple-sandbox") {
+    if cfg!(feature = "apple-sandbox") || cfg!(target_os = "nto") {
         return;
     }
 
@@ -101,7 +101,7 @@ fn build_test_binary(file_name: &str) {
 #[test]
 #[allow(clippy::zombie_processes)]
 fn test_environ() {
-    if cfg!(feature = "apple-sandbox") {
+    if cfg!(feature = "apple-sandbox") || cfg!(target_os = "nto") {
         return;
     }
     let Ok(mut s) = System::new() else { return };
@@ -205,7 +205,7 @@ fn test_process_disk_usage() {
     use std::io::prelude::*;
     use sysinfo::get_current_pid;
 
-    if cfg!(feature = "apple-sandbox") {
+    if cfg!(feature = "apple-sandbox") || cfg!(target_os = "nto") {
         return;
     }
     if std::env::var("FREEBSD_CI").is_ok() || std::env::var("NETBSD_CI").is_ok() {
@@ -872,17 +872,22 @@ fn test_process_specific_refresh() {
     check_empty(&s, pid);
 
     update_specific_and_check!(memory);
-    update_specific_and_check!(environ, with_environ, .len(), 0);
+    if !cfg!(target_os = "nto") {
+        update_specific_and_check!(environ, with_environ, .len(), 0);
+    }
     update_specific_and_check!(cmd, with_cmd, .len(), 0);
     if !cfg!(any(
         target_os = "macos",
         target_os = "ios",
+        target_os = "nto",
         feature = "apple-sandbox",
     )) {
         update_specific_and_check!(root, with_root, , None);
     }
     update_specific_and_check!(exe, with_exe, , None);
-    update_specific_and_check!(cwd, with_cwd, , None);
+    if !cfg!(target_os = "nto") {
+        update_specific_and_check!(cwd, with_cwd, , None);
+    }
 }
 
 #[test]
@@ -1165,7 +1170,7 @@ fn test_tasks() {
 
 #[test]
 fn open_files() {
-    if cfg!(feature = "apple-sandbox") {
+    if cfg!(feature = "apple-sandbox") || cfg!(target_os = "nto") {
         return;
     }
     let Ok(pid) = sysinfo::get_current_pid() else {
@@ -1208,7 +1213,7 @@ fn test_wait() {
     s2.refresh_processes_specifics(ProcessesToUpdate::All, false, ProcessRefreshKind::nothing());
     assert!(s2.process(pid).is_none());
     // And we check that waiting for it will return `None`.
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "nto")) {
         assert_eq!(s.process(pid).unwrap().wait(), None);
     } else {
         // On windows we can get the exit status as long as we have a handle.
