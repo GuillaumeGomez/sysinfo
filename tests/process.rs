@@ -1302,3 +1302,200 @@ fn test_cpu_processes_usage() {
 
     assert!(sys.processes().iter().any(|(_, p)| p.cpu_usage() > 0.));
 }
+
+#[cfg(all(
+    target_os = "macos",
+    not(feature = "apple-sandbox"),
+    not(feature = "unknown-ci")
+))]
+mod macos_process_cpu {
+    use std::io::{self, Read, Write};
+    use std::mem::MaybeUninit;
+    use std::os::fd::{AsFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+    use std::process::{Child, Command, Stdio};
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+    use sysinfo::{
+        MINIMUM_CPU_UPDATE_INTERVAL, Pid, ProcessRefreshKind, ProcessesToUpdate, System,
+    };
+
+    const CHILD_MODE: &str = "SYSINFO_TEST_CPU_WORKER";
+    const READY: u8 = b'R';
+    const RUN: u8 = b'G';
+    const DONE: u8 = b'D';
+
+    struct CpuChild {
+        child: Child,
+        channel: UnixStream,
+    }
+
+    impl Drop for CpuChild {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    impl CpuChild {
+        fn spawn() -> io::Result<Self> {
+            let (channel, worker) = UnixStream::pair()?;
+            channel.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let child = Command::new(std::env::current_exe()?)
+                .args(["--ignored", "--exact", "macos_process_cpu::cpu_worker"])
+                .env(CHILD_MODE, "1")
+                .stdin(Stdio::from(OwnedFd::from(worker)))
+                .stdout(Stdio::null())
+                .spawn()?;
+            let mut child = Self { child, channel };
+            expect_message(&mut child.channel, READY)?;
+            Ok(child)
+        }
+
+        fn pid(&self) -> Pid {
+            Pid::from_u32(self.child.id())
+        }
+
+        fn run_workload(&mut self) -> io::Result<()> {
+            self.channel.write_all(&[RUN])?;
+            expect_message(&mut self.channel, DONE)
+        }
+
+        fn stop(&self) -> io::Result<()> {
+            if unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGSTOP) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+
+            let mut status = MaybeUninit::<libc::siginfo_t>::uninit();
+            loop {
+                // Leave any exit status for Child::wait to reap.
+                let result = unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        self.child.id(),
+                        status.as_mut_ptr(),
+                        libc::WSTOPPED | libc::WEXITED | libc::WNOWAIT,
+                    )
+                };
+                if result == 0 {
+                    break;
+                }
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+            let status = unsafe { status.assume_init() };
+            assert_eq!(status.si_code, libc::CLD_STOPPED);
+            Ok(())
+        }
+    }
+
+    fn sample_cpu(sys: &mut System, pid: Pid) -> (u64, f32) {
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing().with_cpu(),
+        );
+        let process = sys.process(pid).expect("find the process");
+        (process.accumulated_cpu_time(), process.cpu_usage())
+    }
+
+    fn expect_message(channel: &mut UnixStream, expected: u8) -> io::Result<()> {
+        let mut message = [0];
+        channel.read_exact(&mut message)?;
+        assert_eq!(message, [expected]);
+        Ok(())
+    }
+
+    fn process_cpu_time() -> io::Result<Duration> {
+        let mut time = MaybeUninit::<libc::timespec>::uninit();
+        if unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, time.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let time = unsafe { time.assume_init() };
+        Ok(Duration::new(time.tv_sec as u64, time.tv_nsec as u32))
+    }
+
+    fn accrue_cpu_time() -> io::Result<()> {
+        let end = process_cpu_time()? + Duration::from_millis(5);
+        while process_cpu_time()? < end {
+            std::hint::spin_loop();
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "launched by the macOS process CPU integration tests"]
+    fn cpu_worker() -> io::Result<()> {
+        if std::env::var_os(CHILD_MODE).is_none() {
+            return Ok(());
+        }
+
+        // The parent places the duplex socket on stdin, outside the test harness's output capture.
+        let mut channel = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
+        accrue_cpu_time()?;
+        channel.write_all(&[READY])?;
+        expect_message(&mut channel, RUN)?;
+        accrue_cpu_time()?;
+        channel.write_all(&[DONE])?;
+        io::copy(&mut channel, &mut io::sink())?;
+        Ok(())
+    }
+
+    fn assert_cpu_usage_clears_after_stop(
+        before_idle_sample: impl FnOnce(&mut System, Pid),
+    ) -> io::Result<()> {
+        let mut sys = System::new().expect("initialise sysinfo");
+        let mut child = CpuChild::spawn()?;
+        let pid = child.pid();
+        let (initial_time, _) = sample_cpu(&mut sys, pid);
+        assert!(initial_time > 0, "the child must have a CPU-time baseline");
+
+        let next_sample = Instant::now() + MINIMUM_CPU_UPDATE_INTERVAL;
+        child.run_workload()?;
+        child.stop()?;
+        sleep(next_sample.saturating_duration_since(Instant::now()));
+
+        let (stopped_time, last_usage) = sample_cpu(&mut sys, pid);
+        assert!(
+            stopped_time > initial_time,
+            "the child finished work without advancing its CPU counter"
+        );
+        assert!(
+            last_usage > 0.,
+            "the last busy sample reported {last_usage}% CPU"
+        );
+
+        sleep(MINIMUM_CPU_UPDATE_INTERVAL);
+        before_idle_sample(&mut sys, pid);
+        assert_eq!(sample_cpu(&mut sys, pid), (stopped_time, 0.));
+        Ok(())
+    }
+
+    #[test]
+    fn test_process_cpu_usage_drops_to_zero_after_stop() -> io::Result<()> {
+        assert_cpu_usage_clears_after_stop(|_, _| {})
+    }
+
+    #[test]
+    fn test_process_cpu_usage_drops_to_zero_after_memory_refresh() -> io::Result<()> {
+        assert_cpu_usage_clears_after_stop(|sys, pid| {
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[pid]),
+                true,
+                ProcessRefreshKind::nothing().with_memory(),
+            );
+        })
+    }
+
+    #[test]
+    fn test_process_cpu_usage_drops_to_zero_after_refreshing_another_pid() -> io::Result<()> {
+        assert_cpu_usage_clears_after_stop(|sys, _| {
+            sample_cpu(
+                sys,
+                sysinfo::get_current_pid().expect("find the test process PID"),
+            );
+        })
+    }
+}
