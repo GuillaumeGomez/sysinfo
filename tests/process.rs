@@ -732,17 +732,10 @@ fn test_process_status() {
 
     std::thread::sleep(std::time::Duration::from_millis(200));
     sys.refresh_processes(ProcessesToUpdate::Some(&[sys_pid]), true);
-    if cfg!(target_os = "macos") {
-        assert_eq!(
-            sys.process(sys_pid).map(|p| p.status()),
-            Some(ProcessStatus::Run)
-        );
-    } else {
-        assert_eq!(
-            sys.process(sys_pid).map(|p| p.status()),
-            Some(ProcessStatus::Sleep)
-        );
-    }
+    assert_eq!(
+        sys.process(sys_pid).map(|p| p.status()),
+        Some(ProcessStatus::Sleep)
+    );
 
     assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) }, 0);
     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -755,17 +748,10 @@ fn test_process_status() {
     assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGCONT) }, 0);
     std::thread::sleep(std::time::Duration::from_millis(200));
     sys.refresh_processes(ProcessesToUpdate::Some(&[sys_pid]), true);
-    if cfg!(target_os = "macos") {
-        assert_eq!(
-            sys.process(sys_pid).map(|p| p.status()),
-            Some(ProcessStatus::Run)
-        );
-    } else {
-        assert_eq!(
-            sys.process(sys_pid).map(|p| p.status()),
-            Some(ProcessStatus::Sleep)
-        );
-    }
+    assert_eq!(
+        sys.process(sys_pid).map(|p| p.status()),
+        Some(ProcessStatus::Sleep)
+    );
 
     child.kill().expect("Child process should be killed");
     std::thread::sleep(std::time::Duration::from_millis(200));

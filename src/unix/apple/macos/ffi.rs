@@ -188,9 +188,17 @@ pub use private::*;
 
 #[allow(non_camel_case_types)]
 #[cfg(all(feature = "system", not(feature = "apple-sandbox")))]
-mod process_sysctl {
+mod process {
     use libc::{c_char, c_int, c_short, c_uchar, c_uint, c_ushort, c_void};
 
+    // FFI for sysctl
+    //
+    // sysctl.h: kinfo_proc, eproc, _pcred, _ucred
+    // https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/sys/sysctl.h
+    // proc.h: extern_proc
+    // https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/sys/proc.h
+    // vm.h: vmspace (line 145; "just to make kinfo_proc happy" version)
+    // https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/sys/vm.h
     #[repr(C)]
     #[derive(Copy, Clone)]
     pub(crate) struct extern_proc_p_st1 {
@@ -304,7 +312,11 @@ mod process_sysctl {
         pub(crate) kp_proc: extern_proc,
         pub(crate) kp_eproc: eproc,
     }
+
+    // FFI for proc_pidinfo
+    // https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/sys/proc_info.h
+    pub(crate) const PROC_PIDLISTTHREADS: c_int = 6;
 }
 
 #[cfg(all(feature = "system", not(feature = "apple-sandbox")))]
-pub(crate) use process_sysctl::*;
+pub(crate) use process::*;

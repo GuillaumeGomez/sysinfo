@@ -6,13 +6,14 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
-use libc::{CTL_KERN, KERN_PROC, KERN_PROC_PID, c_int, c_void, kill};
+use libc::{c_int, c_void, kill};
 
 use crate::{DiskUsage, Gid, Pid, Process, ProcessRefreshKind, ProcessStatus, Signal, Uid};
 
 use crate::sys::inner::ffi;
 use crate::sys::process::ThreadStatus;
 use crate::sys::system::Wrap;
+use crate::unix::libc_errno;
 use crate::unix::utils::cstr_to_rust_with_size;
 
 pub(crate) struct ProcessInner {
@@ -417,7 +418,7 @@ fn check_if_pid_is_alive(pid: Pid, check_if_alive: bool) -> bool {
 
 fn get_kinfo_proc(pid: Pid) -> Option<ffi::kinfo_proc> {
     unsafe {
-        let mut mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid.0];
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid.0];
         let mut info = MaybeUninit::<ffi::kinfo_proc>::uninit();
         let mut size = std::mem::size_of::<ffi::kinfo_proc>();
 
@@ -506,6 +507,7 @@ unsafe fn create_new_process(
         p.group_id = Some(Gid(info.kp_eproc.e_pcred.p_rgid));
         p.effective_group_id = Some(Gid(info.kp_eproc.e_ucred.cr_groups[0]));
         p.process_status = ProcessStatus::from(info.kp_proc.p_stat as u32);
+        p.status = get_thread_status(pid).2;
         if refresh_kind.disk_usage() {
             update_proc_disk_activity(&mut p);
         }
@@ -810,28 +812,12 @@ pub(crate) fn update_process(
                 update_proc_disk_activity(p);
             }
 
-            let mut thread_info = mem::zeroed::<libc::proc_threadinfo>();
-            let (user_time, system_time, thread_status) = if libc::proc_pidinfo(
-                pid.0,
-                libc::PROC_PIDTHREADINFO,
-                0,
-                &mut thread_info as *mut libc::proc_threadinfo as *mut c_void,
-                mem::size_of::<libc::proc_threadinfo>() as _,
-            ) != 0
-            {
-                (
-                    thread_info.pth_user_time,
-                    thread_info.pth_system_time,
-                    Some(ThreadStatus::from(thread_info.pth_run_state)),
-                )
-            } else {
-                // It very likely means that the process is dead...
-                if check_if_pid_is_alive(pid, check_if_alive) {
-                    (0, 0, Some(ThreadStatus::Running))
-                } else {
-                    return Err(());
-                }
-            };
+            let (user_time, system_time, thread_status) = get_thread_status(pid);
+            if thread_status.is_none() && !check_if_pid_is_alive(pid, check_if_alive) {
+                // The process is probably dead.
+                return Err(());
+            }
+
             p.status = thread_status;
             p.run_time = now.saturating_sub(p.start_time);
 
@@ -856,6 +842,78 @@ pub(crate) fn update_process(
         } else {
             create_new_process(pid, now, refresh_kind, get_kinfo_proc(pid), timebase_to_ms)
         }
+    }
+}
+
+fn get_thread_status(pid: Pid) -> (u64, u64, Option<ThreadStatus>) {
+    unsafe {
+        let mut handles = vec![0u64; 64]; // It seems that PROC_PIDLISTTHREADS doesn't have zero-size query.
+        loop {
+            let nbytes = libc::proc_pidinfo(
+                pid.0,
+                ffi::PROC_PIDLISTTHREADS,
+                0,
+                handles.as_mut_ptr() as *mut c_void,
+                (handles.len() * std::mem::size_of::<u64>()) as c_int,
+            );
+            if nbytes <= 0 {
+                if *libc_errno() == libc::ENOMEM {
+                    handles.resize(handles.len() * 2, 0);
+                    continue;
+                } else {
+                    sysinfo_debug!("Failed to list threads of process {pid}");
+                    return (0, 0, None);
+                }
+            }
+            handles.truncate(nbytes as usize / std::mem::size_of::<u64>());
+
+            let mut status = None;
+            let mut user_time = 0u64;
+            let mut system_time = 0u64;
+
+            for handle in handles {
+                let mut info = MaybeUninit::<libc::proc_threadinfo>::uninit();
+                let ret = libc::proc_pidinfo(
+                    pid.0,
+                    libc::PROC_PIDTHREADINFO,
+                    handle,
+                    info.as_mut_ptr() as _,
+                    std::mem::size_of::<libc::proc_threadinfo>() as c_int,
+                );
+                if ret <= 0 {
+                    // The thread probably exited
+                    continue;
+                }
+
+                let info = info.assume_init();
+
+                user_time = user_time.saturating_add(info.pth_user_time);
+                system_time = system_time.saturating_add(info.pth_system_time);
+                let curr = ThreadStatus::from(info.pth_run_state);
+                if status.is_none_or(|s| thread_state_order(s) < thread_state_order(curr)) {
+                    status = Some(curr);
+                }
+            }
+
+            return (user_time, system_time, status);
+        }
+    }
+}
+
+// Based on https://github.com/apple-oss-distributions/top/blob/1e3b6cace1cbca04536cf325da9adc7389a27e8f/libtop.c#L686
+fn thread_state_order(state: ThreadStatus) -> Option<u8> {
+    match state {
+        ThreadStatus::Running => Some(1),
+        ThreadStatus::Uninterruptible => Some(2),
+        ThreadStatus::Waiting => {
+            // Idle in ps/top means sleeping for longer than 20 seconds. This is different from
+            // `SIDL`, which `ProcessStatus::Idle` maps to. Therefore, we don't distinguish idle (I)
+            // and sleep (S) here.
+            Some(3)
+        }
+        ThreadStatus::Stopped => Some(5),
+        ThreadStatus::Halted => Some(6),
+        ThreadStatus::Unknown(_) => None,
     }
 }
 
