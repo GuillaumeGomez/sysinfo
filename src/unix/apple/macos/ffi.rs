@@ -187,7 +187,7 @@ mod private {
 pub use private::*;
 
 #[allow(non_camel_case_types)]
-#[cfg(feature = "system")]
+#[cfg(all(feature = "system", not(feature = "apple-sandbox")))]
 mod process_sysctl {
     use libc::{c_char, c_int, c_short, c_uchar, c_uint, c_ushort, c_void};
 
@@ -306,5 +306,5 @@ mod process_sysctl {
     }
 }
 
-#[cfg(feature = "system")]
+#[cfg(all(feature = "system", not(feature = "apple-sandbox")))]
 pub(crate) use process_sysctl::*;

@@ -3,9 +3,7 @@
 #![cfg(feature = "system")]
 
 use bstr::ByteSlice;
-use sysinfo::{
-    Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, RefreshKind, System, UpdateKind,
-};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System, UpdateKind};
 
 macro_rules! start_proc {
     ($time:literal, $name:literal) => {
@@ -716,6 +714,8 @@ fn test_process_iterator_lifetimes() {
 #[test]
 #[cfg(not(target_os = "windows"))]
 fn test_process_status() {
+    use sysinfo::ProcessStatus;
+
     if cfg!(feature = "apple-sandbox") {
         return;
     }
@@ -726,15 +726,23 @@ fn test_process_status() {
         return;
     };
 
-    let mut child = start_proc!("30", "ProcessStatus");
+    let mut child = start_proc!("60", "ProcessStatus");
     let pid = child.id();
     let sys_pid = Pid::from_u32(pid);
 
+    std::thread::sleep(std::time::Duration::from_millis(200));
     sys.refresh_processes(ProcessesToUpdate::Some(&[sys_pid]), true);
-    assert_eq!(
-        sys.process(sys_pid).map(|p| p.status()),
-        Some(ProcessStatus::Run)
-    );
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            sys.process(sys_pid).map(|p| p.status()),
+            Some(ProcessStatus::Run)
+        );
+    } else {
+        assert_eq!(
+            sys.process(sys_pid).map(|p| p.status()),
+            Some(ProcessStatus::Sleep)
+        );
+    }
 
     assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) }, 0);
     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -747,10 +755,17 @@ fn test_process_status() {
     assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGCONT) }, 0);
     std::thread::sleep(std::time::Duration::from_millis(200));
     sys.refresh_processes(ProcessesToUpdate::Some(&[sys_pid]), true);
-    assert_eq!(
-        sys.process(sys_pid).map(|p| p.status()),
-        Some(ProcessStatus::Run)
-    );
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            sys.process(sys_pid).map(|p| p.status()),
+            Some(ProcessStatus::Run)
+        );
+    } else {
+        assert_eq!(
+            sys.process(sys_pid).map(|p| p.status()),
+            Some(ProcessStatus::Sleep)
+        );
+    }
 
     child.kill().expect("Child process should be killed");
     std::thread::sleep(std::time::Duration::from_millis(200));

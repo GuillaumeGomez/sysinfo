@@ -415,27 +415,31 @@ fn check_if_pid_is_alive(pid: Pid, check_if_alive: bool) -> bool {
     }
 }
 
-unsafe fn get_bsd_info(pid: Pid) -> Option<libc::proc_bsdinfo> {
+fn get_kinfo_proc(pid: Pid) -> Option<ffi::kinfo_proc> {
     unsafe {
-        let mut info = mem::zeroed::<libc::proc_bsdinfo>();
+        let mut mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid.0];
+        let mut info = MaybeUninit::<ffi::kinfo_proc>::uninit();
+        let mut size = std::mem::size_of::<ffi::kinfo_proc>();
 
-        if libc::proc_pidinfo(
-            pid.0,
-            libc::PROC_PIDTBSDINFO,
+        let ret = libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as _,
+            info.as_mut_ptr() as _,
+            &mut size,
+            std::ptr::null_mut(),
             0,
-            &mut info as *mut _ as *mut _,
-            mem::size_of::<libc::proc_bsdinfo>() as _,
-        ) != mem::size_of::<libc::proc_bsdinfo>() as c_int
-        {
-            None
+        );
+
+        if ret == 0 && size == std::mem::size_of::<ffi::kinfo_proc>() {
+            Some(info.assume_init())
         } else {
-            Some(info)
+            None
         }
     }
 }
 
-fn get_parent(info: &libc::proc_bsdinfo) -> Option<Pid> {
-    match info.pbi_ppid as i32 {
+fn get_parent(info: &ffi::kinfo_proc) -> Option<Pid> {
+    match info.kp_eproc.e_ppid {
         0 => None,
         p => Some(Pid(p)),
     }
@@ -445,7 +449,7 @@ unsafe fn create_new_process(
     pid: Pid,
     now: u64,
     refresh_kind: ProcessRefreshKind,
-    info: Option<libc::proc_bsdinfo>,
+    info: Option<ffi::kinfo_proc>,
     timebase_to_ms: f64,
 ) -> Result<Option<Process>, ()> {
     let info = match info {
@@ -465,7 +469,7 @@ unsafe fn create_new_process(
 
     let parent = get_parent(&info);
 
-    let start_time = info.pbi_start_tvsec;
+    let start_time = unsafe { info.kp_proc.p_un.__p_starttime.tv_sec as u64 };
     let run_time = now.saturating_sub(start_time);
 
     let mut p = ProcessInner::new(pid, parent, start_time, run_time);
@@ -496,11 +500,12 @@ unsafe fn create_new_process(
             }
         }
 
-        p.user_id = Some(Uid(info.pbi_ruid));
-        p.effective_user_id = Some(Uid(info.pbi_uid));
-        p.group_id = Some(Gid(info.pbi_rgid));
-        p.effective_group_id = Some(Gid(info.pbi_gid));
-        p.process_status = ProcessStatus::from(info.pbi_status);
+        p.parent = get_parent(&info);
+        p.user_id = Some(Uid(info.kp_eproc.e_pcred.p_ruid));
+        p.effective_user_id = Some(Uid(info.kp_eproc.e_ucred.cr_uid));
+        p.group_id = Some(Gid(info.kp_eproc.e_pcred.p_rgid));
+        p.effective_group_id = Some(Gid(info.kp_eproc.e_ucred.cr_groups[0]));
+        p.process_status = ProcessStatus::from(info.kp_proc.p_stat as u32);
         if refresh_kind.disk_usage() {
             update_proc_disk_activity(&mut p);
         }
@@ -768,8 +773,8 @@ pub(crate) fn update_process(
 
             let mut extra_checked = false;
 
-            if let Some(info) = get_bsd_info(pid) {
-                if info.pbi_start_tvsec != p.start_time {
+            if let Some(info) = get_kinfo_proc(pid) {
+                if info.kp_proc.p_un.__p_starttime.tv_sec as u64 != p.start_time {
                     // We don't want it to be removed, just replaced.
                     p.updated = true;
                     // To ensure the name and exe path will be updated.
@@ -778,49 +783,14 @@ pub(crate) fn update_process(
                     // The owner of this PID changed.
                     return create_new_process(pid, now, refresh_kind, Some(info), timebase_to_ms);
                 }
-                let parent = get_parent(&info);
-                // Update the parent if it changed.
-                if p.parent != parent {
-                    p.parent = parent;
-                }
 
-                p.process_status = ProcessStatus::from(info.pbi_status);
+                p.parent = get_parent(&info);
+                p.user_id = Some(Uid(info.kp_eproc.e_pcred.p_ruid));
+                p.effective_user_id = Some(Uid(info.kp_eproc.e_ucred.cr_uid));
+                p.group_id = Some(Gid(info.kp_eproc.e_pcred.p_rgid));
+                p.effective_group_id = Some(Gid(info.kp_eproc.e_ucred.cr_groups[0]));
+                p.process_status = ProcessStatus::from(info.kp_proc.p_stat as u32);
             } else {
-                // Zombie processes aren't returned by PROC_PIDTBSDINFO.
-                let mut mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid.0];
-                let mut info = MaybeUninit::<ffi::kinfo_proc>::uninit();
-                let mut size = std::mem::size_of::<ffi::kinfo_proc>();
-
-                let ret = libc::sysctl(
-                    mib.as_mut_ptr(),
-                    mib.len() as _,
-                    info.as_mut_ptr() as _,
-                    &mut size,
-                    std::ptr::null_mut(),
-                    0,
-                );
-
-                if ret == 0
-                    && size == std::mem::size_of::<ffi::kinfo_proc>()
-                    && info.assume_init().kp_proc.p_stat as u32 == libc::SZOMB
-                {
-                    p.process_status = ProcessStatus::Zombie;
-                    p.status = None;
-
-                    p.cpu_usage = 0.;
-                    p.memory = 0;
-                    p.virtual_memory = 0;
-                    #[cfg(feature = "gpu")]
-                    {
-                        p.gpu_usage = None;
-                        p.gpu_instant = None;
-                    }
-
-                    p.updated = true;
-
-                    return Ok(None);
-                }
-
                 // Weird that we can't get this information. Sometimes, mac can list PIDs that do
                 // not exist anymore. So let's ensure that the process is actually still alive.
                 if !get_exe_and_name_backup(p, refresh_kind, true) {
@@ -884,7 +854,7 @@ pub(crate) fn update_process(
             p.updated = true;
             Ok(None)
         } else {
-            create_new_process(pid, now, refresh_kind, get_bsd_info(pid), timebase_to_ms)
+            create_new_process(pid, now, refresh_kind, get_kinfo_proc(pid), timebase_to_ms)
         }
     }
 }
