@@ -307,7 +307,10 @@ pub unsafe fn get_all_list(
 ) {
     let mut mnt_buf: *mut libc::statvfs = null_mut();
 
-    let count = unsafe { getmntinfo(&mut mnt_buf, libc::MNT_WAIT) };
+    // `MNT_NOWAIT` returns the information the kernel already has instead of asking every
+    // file system again, which would wait on unresponsive network file systems before they
+    // can be skipped below. Disk sizes are retrieved with `statvfs` anyway.
+    let count = unsafe { getmntinfo(&mut mnt_buf, libc::MNT_NOWAIT) };
     if count < 1 {
         return;
     }
@@ -340,8 +343,8 @@ pub unsafe fn get_all_list(
                 .collect()
         };
         match &fs_type[..] {
-            b"autofs" | b"devfs" | b"linprocfs" | b"procfs" | b"fdesckfs" | b"tmpfs"
-            | b"linsysfs" | b"kernfs" | b"ptyfs" => {
+            b"autofs" | b"devfs" | b"linprocfs" | b"procfs" | b"fdesc" | b"tmpfs" | b"linsysfs"
+            | b"kernfs" | b"ptyfs" => {
                 sysinfo_debug!(
                     "Memory filesystem `{:?}`, ignoring it.",
                     c_buf_to_utf8_str(&fs_info.f_fstypename),
