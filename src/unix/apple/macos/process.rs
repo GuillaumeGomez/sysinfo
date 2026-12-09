@@ -658,6 +658,8 @@ fn parse_process_info(
 ) -> bool {
     // We copy the number of arguments (`argc`) to `n_args`.
     let mut n_args: c_int = 0;
+
+    assert!(proc_args.len() >= mem::size_of::<c_int>());
     unsafe {
         libc::memcpy(
             &mut n_args as *mut _ as *mut _,
