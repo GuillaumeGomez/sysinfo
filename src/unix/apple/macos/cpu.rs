@@ -1,101 +1,140 @@
 // Take a look at the license at the top of the repository in the LICENSE file.
 
-#[cfg(feature = "apple-sandbox")]
-pub(crate) unsafe fn get_cpu_frequency(_brand: &str) -> u64 {
-    0
-}
-
-#[cfg(not(feature = "apple-sandbox"))]
-pub(crate) unsafe fn get_cpu_frequency(brand: &str) -> u64 {
-    use crate::sys::utils::{IOReleaser, MAIN_PORT};
-    use objc2_core_foundation::{
-        CFData, CFDictionary, CFRange, CFRetained, CFString, kCFAllocatorDefault,
-    };
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    not(feature = "apple-sandbox")
+))]
+pub(crate) mod apple_silicon {
+    use crate::unix::apple::CpuInner;
+    use crate::unix::apple::cpu::{CpuUsage, compute_usage_of_cpu, update_cpu_usage};
+    use crate::unix::apple::utils::MAIN_PORT;
+    use crate::unix::sys::cpu::{CpuData, get_vendor_id_and_brand};
+    use crate::unix::sys::utils::IOReleaser;
+    use crate::{Cpu, CpuRefreshKind};
+    use objc2_core_foundation::{CFData, CFDictionary, CFRetained, CFString, kCFAllocatorDefault};
     use objc2_io_kit::{
         IOIteratorNext, IORegistryEntryCreateCFProperty, IORegistryEntryGetName,
-        IOServiceGetMatchingServices, IOServiceMatching, io_iterator_t, kIOReturnSuccess,
+        IOServiceGetMatchingServices, IOServiceMatching, io_iterator_t, io_registry_entry_t,
     };
+    use std::sync::Arc;
 
-    unsafe {
-        let Some(matching) = IOServiceMatching(c"AppleARMIODevice".as_ptr().cast()) else {
-            sysinfo_debug!("IOServiceMatching call failed, `AppleARMIODevice` not found");
-            return 0;
-        };
-        let matching = CFRetained::<CFDictionary>::from(&matching);
+    pub(crate) enum AppleSiliconCoreType {
+        Efficiency,
+        Performance,
+        Super,
+    }
 
-        // Starting from mac M1, the above call returns nothing for the CPU frequency
-        // so we try to get it from another source. This code comes from
-        // <https://github.com/giampaolo/psutil/pull/2222>.
-        let mut iterator: io_iterator_t = 0;
-        let result = IOServiceGetMatchingServices(*MAIN_PORT, Some(matching), &mut iterator);
-        if result != kIOReturnSuccess {
-            sysinfo_debug!("Error: IOServiceGetMatchingServices() = {}", result);
-            return 0;
-        }
-        let iterator = match IOReleaser::new(iterator) {
-            Some(i) => i,
-            None => {
-                sysinfo_debug!(
-                    "Error: IOServiceGetMatchingServices() succeeded but returned invalid descriptor"
-                );
-                return 0;
-            }
-        };
-
-        let mut name = [0; 128];
-        let entry = loop {
-            let entry = match IOReleaser::new(IOIteratorNext(iterator.inner())) {
-                Some(d) => d,
-                None => {
-                    sysinfo_debug!("`pmgr` entry was not found in AppleARMIODevice service");
-                    return 0;
-                }
+    pub(crate) fn init_cpus(
+        port: libc::mach_port_t,
+        cpus: &mut Vec<Cpu>,
+        global_cpu: &mut CpuUsage,
+        refresh_kind: CpuRefreshKind,
+    ) {
+        unsafe {
+            let Some(matching) = IOServiceMatching(c"IOPlatformDevice".as_ptr()) else {
+                sysinfo_debug!("IOServiceMatching failed. `IOPlatformDevice` not found");
+                return;
             };
-            let status = IORegistryEntryGetName(entry.inner(), &mut name);
-            if status != libc::KERN_SUCCESS {
-                continue;
-            } else if libc::strcmp(name.as_ptr(), c"pmgr".as_ptr() as *const _) == 0 {
-                break entry;
+            let matching = CFRetained::<CFDictionary>::from(&matching);
+
+            let mut iterator: io_iterator_t = 0;
+            let ret = IOServiceGetMatchingServices(*MAIN_PORT, Some(matching), &mut iterator);
+            if ret != 0 {
+                sysinfo_debug!("IOServiceGetMatchingServices failed: {ret}");
+                return;
             }
-        };
 
-        let node_name = CFString::from_static_str("voltage-states5-sram");
+            let Some(iterator) = IOReleaser::new(iterator) else {
+                sysinfo_debug!(
+                    "IOServiceGetMatchingServices succeeded but returned invalid descriptor"
+                );
+                return;
+            };
 
-        let Some(core_ref) = IORegistryEntryCreateCFProperty(
-            entry.inner(),
-            Some(&node_name),
-            kCFAllocatorDefault,
-            0,
-        ) else {
-            sysinfo_debug!("`voltage-states5-sram` property not found");
-            return 0;
-        };
+            while let Some(cpu) = IOReleaser::new(IOIteratorNext(iterator.inner())) {
+                let entry: io_registry_entry_t = cpu.inner();
 
-        let Ok(core_ref) = core_ref.downcast::<CFData>() else {
-            sysinfo_debug!("`voltage-states5-sram` property was not CFData");
-            return 0;
-        };
+                if read_ioreg_property_string(entry, "device_type").as_deref() != Some("cpu\0") {
+                    continue;
+                }
 
-        let core_length = core_ref.length();
-        if core_length < 8 {
-            sysinfo_debug!("expected `voltage-states5-sram` buffer to have at least size 8");
-            return 0;
+                let mut buf = [0u8; 128];
+                let ret = IORegistryEntryGetName(entry, &mut buf as *mut _ as _);
+                if ret != 0 {
+                    sysinfo_debug!("IORegistryEntryGetName failed");
+                    continue;
+                }
+                let name = String::from_utf8_lossy(&buf)
+                    .trim()
+                    .trim_end_matches("\0")
+                    .to_string();
+
+                let (vendor_id, brand) = get_vendor_id_and_brand();
+
+                let core_type = match read_ioreg_property_string(entry, "cluster-type").as_deref() {
+                    Some("E\0") => AppleSiliconCoreType::Efficiency,
+                    Some("P\0") => AppleSiliconCoreType::Performance,
+                    Some("S\0") => AppleSiliconCoreType::Super,
+                    _ => {
+                        continue;
+                    }
+                };
+
+                let frequency = if refresh_kind.frequency() {
+                    global_cpu.frequency //TODO
+                } else {
+                    global_cpu.frequency
+                };
+
+                cpus.push(Cpu {
+                    inner: CpuInner::new(
+                        name,
+                        Arc::new(CpuData::new(std::ptr::null_mut(), 0)), // mock data, overwritten in `update_cpu_usage`
+                        frequency,
+                        vendor_id.clone(),
+                        brand.clone(),
+                        core_type,
+                    ),
+                });
+            }
+
+            update_cpu_usage(port, global_cpu, |proc_data, cpu_info| {
+                let ncpu = cpus.len();
+
+                let mut percentage = 0f32;
+                let mut offset = 0;
+
+                for cpu in cpus {
+                    cpu.inner.usage.data = proc_data.clone();
+                    if refresh_kind.usage() {
+                        let cpu_usage = compute_usage_of_cpu(&cpu, cpu_info, offset);
+                        cpu.inner.set_cpu_usage(cpu_usage);
+                        percentage += cpu.usage();
+                    }
+
+                    offset += libc::CPU_STATE_MAX as isize;
+                }
+                (percentage, ncpu)
+            });
         }
-        let mut max: u64 = 0;
-        core_ref.bytes(
-            CFRange {
-                location: core_length - 8,
-                length: 4,
-            },
-            &mut max as *mut _ as *mut _,
-        );
+    }
 
-        // Check taken from https://github.com/vladkens/macmon/commit/9e05a6f6e9aee01c4cd6e01e0639ac23f5820f18.
-        // Not sure if there is a better way to differentiate this.
-        if brand.contains("M1") || brand.contains("M2") || brand.contains("M3") {
-            max / 1_000_000
-        } else {
-            max / 1_000
+    fn read_ioreg_property_string(entry: io_registry_entry_t, key: &str) -> Option<String> {
+        unsafe {
+            let key = CFString::from_str(key);
+            let property =
+                IORegistryEntryCreateCFProperty(entry, Some(&key), kCFAllocatorDefault, 0)?;
+
+            let data = property.downcast::<CFData>().ok()?;
+
+            Some(String::from_utf8_lossy(data.as_bytes_unchecked()).into_owned())
         }
     }
 }
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    not(feature = "apple-sandbox")
+))]
+pub(crate) use apple_silicon::*;
