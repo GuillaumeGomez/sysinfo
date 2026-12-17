@@ -119,6 +119,10 @@ impl DiskInner {
                     kCFURLVolumeAvailableCapacityKey,
                     kCFURLVolumeAvailableCapacityForImportantUsageKey,
                 ]) {
+                    // `volume_url` is kept between refreshes, and a `CFURL` caches the resource
+                    // values it returns, so without this the first values would be returned
+                    // forever.
+                    self.volume_url.clear_resource_property_cache();
                     match get_disk_properties(&self.volume_url, &requested_properties) {
                         Some(disk_props) => {
                             match get_int_value(&disk_props, kCFURLVolumeTotalCapacityKey) {
