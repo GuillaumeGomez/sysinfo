@@ -543,7 +543,7 @@ impl SystemInner {
     }
 
     pub(crate) fn cpu_arch() -> Option<String> {
-        let mut raw = MaybeUninit::<libc::utsname>::uninit();
+        let mut raw = MaybeUninit::<libc::utsname>::zeroed();
 
         unsafe {
             if libc::uname(raw.as_mut_ptr()) != 0 {
