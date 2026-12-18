@@ -104,13 +104,27 @@ fn boot_time_from_clocks() -> Result<u64, Error> {
         if libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut up) == 0
             && libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) == 0
         {
-            Ok((now.tv_sec as u64).saturating_sub(up.tv_sec as u64))
+            Ok(boot_time_from_specs(now, up))
         } else {
             Err(Error::from(
                 "clock_gettime failed: boot time cannot be retrieved",
             ))
         }
     }
+}
+
+/// Computes the boot time in whole seconds from the realtime and boottime clock reads.
+///
+/// The clocks are subtracted with their nanoseconds, so the seconds in the result only
+/// change once per second instead of flickering between two values depending on the
+/// sub-second position of each clock read.
+fn boot_time_from_specs(realtime: libc::timespec, boottime: libc::timespec) -> u64 {
+    let mut seconds = realtime.tv_sec - boottime.tv_sec;
+    let nanoseconds = realtime.tv_nsec - boottime.tv_nsec;
+    if nanoseconds < 0 {
+        seconds -= 1;
+    }
+    seconds.try_into().unwrap_or(0)
 }
 
 pub(crate) struct SystemInfo {
@@ -903,7 +917,34 @@ DISTRIB_DESCRIPTION="Ubuntu 20.10"
 
 #[cfg(test)]
 mod boot_time_tests {
-    use super::boot_time_from_clocks;
+    use super::{boot_time_from_clocks, boot_time_from_specs};
+
+    fn spec(seconds: libc::time_t, nanoseconds: libc::c_long) -> libc::timespec {
+        libc::timespec {
+            tv_sec: seconds,
+            tv_nsec: nanoseconds,
+        }
+    }
+
+    #[test]
+    fn test_boot_time_uses_the_whole_clock_difference_before_truncating() {
+        // 100.1 - 10.9 is 89.2 seconds; truncating each clock first would answer 90.
+        assert_eq!(
+            boot_time_from_specs(spec(100, 100_000_000), spec(10, 900_000_000)),
+            89
+        );
+        // Aligned fractions make both subtractions agree on 90 seconds.
+        assert_eq!(
+            boot_time_from_specs(spec(100, 900_000_000), spec(10, 900_000_000)),
+            90
+        );
+    }
+
+    #[test]
+    fn test_boot_time_borrows_a_second_across_the_boundary() {
+        // 100.000000001 - 99.999999999 is 2 nanoseconds; the truncated form would answer 1.
+        assert_eq!(boot_time_from_specs(spec(100, 1), spec(99, 999_999_999)), 0);
+    }
 
     #[test]
     fn test_boot_time_from_clocks_is_an_epoch_time() {
