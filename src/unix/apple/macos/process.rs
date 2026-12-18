@@ -14,8 +14,10 @@ use crate::{
     Signal, Uid,
 };
 
+use crate::sys::inner::ffi;
 use crate::sys::process::ThreadStatus;
 use crate::sys::system::Wrap;
+use crate::unix::libc_errno;
 use crate::unix::utils::cstr_to_rust_with_size;
 
 struct ProcessCpuSample {
@@ -344,7 +346,7 @@ impl ProcessInner {
             return None;
         }
 
-        Some(buffer_filled_bytes as usize / std::mem::size_of::<libc::proc_fdinfo>())
+        Some(buffer_filled_bytes as usize / size_of::<libc::proc_fdinfo>())
     }
 
     #[cfg(feature = "gpu")]
@@ -414,27 +416,31 @@ fn check_if_pid_is_alive(pid: Pid, check_if_alive: bool) -> bool {
     }
 }
 
-unsafe fn get_bsd_info(pid: Pid) -> Option<libc::proc_bsdinfo> {
+fn get_kinfo_proc(pid: Pid) -> Option<ffi::kinfo_proc> {
     unsafe {
-        let mut info = mem::zeroed::<libc::proc_bsdinfo>();
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid.0];
+        let mut info = MaybeUninit::<ffi::kinfo_proc>::uninit();
+        let mut size = size_of::<ffi::kinfo_proc>();
 
-        if libc::proc_pidinfo(
-            pid.0,
-            libc::PROC_PIDTBSDINFO,
+        let ret = libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as _,
+            info.as_mut_ptr() as _,
+            &mut size,
+            std::ptr::null_mut(),
             0,
-            &mut info as *mut _ as *mut _,
-            mem::size_of::<libc::proc_bsdinfo>() as _,
-        ) != mem::size_of::<libc::proc_bsdinfo>() as c_int
-        {
-            None
+        );
+
+        if ret == 0 && size == size_of::<ffi::kinfo_proc>() {
+            Some(info.assume_init())
         } else {
-            Some(info)
+            None
         }
     }
 }
 
-fn get_parent(info: &libc::proc_bsdinfo) -> Option<Pid> {
-    match info.pbi_ppid as i32 {
+fn get_parent(info: &ffi::kinfo_proc) -> Option<Pid> {
+    match info.kp_eproc.e_ppid {
         0 => None,
         p => Some(Pid(p)),
     }
@@ -444,7 +450,7 @@ unsafe fn create_new_process(
     pid: Pid,
     now: u64,
     refresh_kind: ProcessRefreshKind,
-    info: Option<libc::proc_bsdinfo>,
+    info: Option<ffi::kinfo_proc>,
     timebase_to_ms: f64,
 ) -> Result<Option<Process>, ()> {
     let info = match info {
@@ -464,7 +470,7 @@ unsafe fn create_new_process(
 
     let parent = get_parent(&info);
 
-    let start_time = info.pbi_start_tvsec;
+    let start_time = unsafe { info.kp_proc.p_un.__p_starttime.tv_sec as u64 };
     let run_time = now.saturating_sub(start_time);
 
     let mut p = ProcessInner::new(pid, parent, start_time, run_time);
@@ -479,11 +485,15 @@ unsafe fn create_new_process(
 
         p.refresh_task_info(refresh_kind, timebase_to_ms);
 
-        p.user_id = Some(Uid(info.pbi_ruid));
-        p.effective_user_id = Some(Uid(info.pbi_uid));
-        p.group_id = Some(Gid(info.pbi_rgid));
-        p.effective_group_id = Some(Gid(info.pbi_gid));
-        p.process_status = ProcessStatus::from(info.pbi_status);
+        p.parent = get_parent(&info);
+        p.user_id = Some(Uid(info.kp_eproc.e_pcred.p_ruid));
+        p.effective_user_id = Some(Uid(info.kp_eproc.e_ucred.cr_uid));
+        p.group_id = Some(Gid(info.kp_eproc.e_pcred.p_rgid));
+        p.effective_group_id = Some(Gid(info.kp_eproc.e_ucred.cr_groups[0]));
+        p.process_status = ProcessStatus::from(info.kp_proc.p_stat as u32);
+
+        p.status = get_thread_status(pid);
+
         if refresh_kind.disk_usage() {
             update_proc_disk_activity(&mut p);
         }
@@ -746,12 +756,12 @@ pub(crate) fn update_process(
 ) -> Result<Option<Process>, ()> {
     unsafe {
         if let Some(ref mut p) = (*wrap.0.get()).get_mut(&pid) {
-            let p = &mut p.inner;
+            let p: &mut ProcessInner = &mut p.inner;
 
             let mut extra_checked = false;
 
-            if let Some(info) = get_bsd_info(pid) {
-                if info.pbi_start_tvsec != p.start_time {
+            if let Some(info) = get_kinfo_proc(pid) {
+                if info.kp_proc.p_un.__p_starttime.tv_sec as u64 != p.start_time {
                     // We don't want it to be removed, just replaced.
                     p.updated = true;
                     // To ensure the name and exe path will be updated.
@@ -760,11 +770,13 @@ pub(crate) fn update_process(
                     // The owner of this PID changed.
                     return create_new_process(pid, now, refresh_kind, Some(info), timebase_to_ms);
                 }
-                let parent = get_parent(&info);
-                // Update the parent if it changed.
-                if p.parent != parent {
-                    p.parent = parent;
-                }
+
+                p.parent = get_parent(&info);
+                p.user_id = Some(Uid(info.kp_eproc.e_pcred.p_ruid));
+                p.effective_user_id = Some(Uid(info.kp_eproc.e_ucred.cr_uid));
+                p.group_id = Some(Gid(info.kp_eproc.e_pcred.p_rgid));
+                p.effective_group_id = Some(Gid(info.kp_eproc.e_ucred.cr_groups[0]));
+                p.process_status = ProcessStatus::from(info.kp_proc.p_stat as u32);
             } else {
                 // Weird that we can't get this information. Sometimes, mac can list PIDs that do
                 // not exist anymore. So let's ensure that the process is actually still alive.
@@ -785,21 +797,12 @@ pub(crate) fn update_process(
                 update_proc_disk_activity(p);
             }
 
-            let mut thread_info = mem::zeroed::<libc::proc_threadinfo>();
-            let thread_status = if libc::proc_pidinfo(
-                pid.0,
-                libc::PROC_PIDTHREADINFO,
-                0,
-                &mut thread_info as *mut libc::proc_threadinfo as *mut c_void,
-                mem::size_of::<libc::proc_threadinfo>() as _,
-            ) != 0
-            {
-                Some(ThreadStatus::from(thread_info.pth_run_state))
-            } else if check_if_pid_is_alive(pid, check_if_alive) {
-                Some(ThreadStatus::Running)
-            } else {
+            let thread_status = get_thread_status(pid);
+            if thread_status.is_none() && !check_if_pid_is_alive(pid, check_if_alive) {
+                // The process is probably dead.
                 return Err(());
-            };
+            }
+
             p.status = thread_status;
             p.run_time = now.saturating_sub(p.start_time);
 
@@ -807,8 +810,88 @@ pub(crate) fn update_process(
             p.updated = true;
             Ok(None)
         } else {
-            create_new_process(pid, now, refresh_kind, get_bsd_info(pid), timebase_to_ms)
+            create_new_process(pid, now, refresh_kind, get_kinfo_proc(pid), timebase_to_ms)
         }
+    }
+}
+
+fn get_thread_status(pid: Pid) -> Option<ThreadStatus> {
+    unsafe {
+        let mut handles = vec![0u64; 64]; // It seems that PROC_PIDLISTTHREADS doesn't have zero-size query.
+        loop {
+            retry_eintr!(@reset_errno);
+            let nbytes = libc::proc_pidinfo(
+                pid.0,
+                ffi::PROC_PIDLISTTHREADS,
+                0,
+                handles.as_mut_ptr() as *mut c_void,
+                (handles.len() * size_of::<u64>()) as c_int,
+            );
+            if nbytes <= 0 {
+                if *libc_errno() == libc::ENOMEM {
+                    handles.resize(handles.len() * 2, 0);
+                    continue;
+                } else {
+                    sysinfo_debug!("Failed to list threads of process {pid}");
+                    return None;
+                }
+            }
+
+            if nbytes as usize / size_of::<u64>() == handles.len() {
+                // Might be truncated.
+                handles.resize(handles.len() * 2, 0);
+                continue;
+            }
+
+            handles.truncate(nbytes as usize / size_of::<u64>());
+
+            let mut status = None;
+
+            for handle in handles {
+                let mut info = MaybeUninit::<libc::proc_threadinfo>::uninit();
+                let ret = libc::proc_pidinfo(
+                    pid.0,
+                    libc::PROC_PIDTHREADINFO,
+                    handle,
+                    info.as_mut_ptr() as _,
+                    size_of::<libc::proc_threadinfo>() as c_int,
+                );
+                if ret != size_of::<libc::proc_threadinfo>() as c_int {
+                    // The thread probably exited
+                    continue;
+                }
+
+                let info = info.assume_init();
+
+                let curr = ThreadStatus::from(info.pth_run_state);
+                if status.is_none_or(|s| thread_state_order(curr) < thread_state_order(s)) {
+                    if curr == ThreadStatus::Running {
+                        return Some(ThreadStatus::Running);
+                    }
+
+                    status = Some(curr);
+                }
+            }
+
+            return status;
+        }
+    }
+}
+
+// Based on https://github.com/apple-oss-distributions/top/blob/1e3b6cace1cbca04536cf325da9adc7389a27e8f/libtop.c#L686
+fn thread_state_order(state: ThreadStatus) -> Option<u8> {
+    match state {
+        ThreadStatus::Running => Some(1),
+        ThreadStatus::Uninterruptible => Some(2),
+        ThreadStatus::Waiting => {
+            // Idle in ps/top means sleeping for longer than 20 seconds. This is different from
+            // `SIDL`, which `ProcessStatus::Idle` maps to. Therefore, we don't distinguish idle (I)
+            // and sleep (S) here.
+            Some(3)
+        }
+        ThreadStatus::Stopped => Some(5),
+        ThreadStatus::Halted => Some(6),
+        ThreadStatus::Unknown(_) => None,
     }
 }
 
@@ -927,5 +1010,43 @@ mod tests {
             cpu_usage_after_samples([(0, Some(100)), (1_000, Some(1_600))]),
             [(50, 0.), (800, 75.)]
         );
+    }
+
+    #[test]
+    #[cfg(all(feature = "system", not(feature = "apple-sandbox")))]
+    fn test_kinfo_proc_binding() {
+        let pid = crate::get_current_pid().unwrap();
+        let mut mib = [
+            libc::CTL_KERN,
+            libc::KERN_PROC,
+            libc::KERN_PROC_PID,
+            pid.as_u32() as _,
+        ];
+        // We make a buffer bigger just in case...
+        let mut buf = [0u8; size_of::<ffi::kinfo_proc>() * 3];
+        let mut size = buf.len();
+        let ret = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as _,
+                buf.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(ret, 0);
+        // If both sizes match, we're mostly done.
+        assert_eq!(size, std::mem::size_of::<ffi::kinfo_proc>());
+
+        // Just to confirm (a little) field order and size.
+        let info = get_kinfo_proc(pid).expect("kinfo_proc for self");
+        unsafe {
+            assert_eq!(info.kp_proc.p_pid, pid.0);
+            assert_eq!(info.kp_eproc.e_ppid, libc::getppid());
+            assert_eq!(info.kp_eproc.e_pcred.p_ruid, libc::getuid());
+            assert_eq!(info.kp_eproc.e_ucred.cr_uid, libc::geteuid());
+            assert_eq!(info.kp_eproc.e_pcred.p_rgid, libc::getgid());
+        }
     }
 }
