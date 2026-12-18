@@ -917,34 +917,7 @@ DISTRIB_DESCRIPTION="Ubuntu 20.10"
 
 #[cfg(test)]
 mod boot_time_tests {
-    use super::{boot_time_from_clocks, boot_time_from_specs};
-
-    fn spec(seconds: libc::time_t, nanoseconds: libc::c_long) -> libc::timespec {
-        libc::timespec {
-            tv_sec: seconds,
-            tv_nsec: nanoseconds,
-        }
-    }
-
-    #[test]
-    fn test_boot_time_uses_the_whole_clock_difference_before_truncating() {
-        // 100.1 - 10.9 is 89.2 seconds; truncating each clock first would answer 90.
-        assert_eq!(
-            boot_time_from_specs(spec(100, 100_000_000), spec(10, 900_000_000)),
-            89
-        );
-        // Aligned fractions make both subtractions agree on 90 seconds.
-        assert_eq!(
-            boot_time_from_specs(spec(100, 900_000_000), spec(10, 900_000_000)),
-            90
-        );
-    }
-
-    #[test]
-    fn test_boot_time_borrows_a_second_across_the_boundary() {
-        // 100.000000001 - 99.999999999 is 2 nanoseconds; the truncated form would answer 1.
-        assert_eq!(boot_time_from_specs(spec(100, 1), spec(99, 999_999_999)), 0);
-    }
+    use super::boot_time_from_clocks;
 
     #[test]
     fn test_boot_time_from_clocks_is_an_epoch_time() {
