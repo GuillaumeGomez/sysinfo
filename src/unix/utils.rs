@@ -54,6 +54,7 @@ pub(crate) fn wait_process(pid: crate::Pid) -> Option<std::process::ExitStatus> 
             while libc::kill(pid.0, 0) == 0 {
                 std::thread::sleep(duration);
             }
+            return None;
         }
         Some(std::process::ExitStatus::from_raw(status))
     }

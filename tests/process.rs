@@ -1207,14 +1207,13 @@ fn test_wait() {
     let mut s2 = System::new().unwrap();
     s2.refresh_processes_specifics(ProcessesToUpdate::All, false, ProcessRefreshKind::nothing());
     assert!(s2.process(pid).is_none());
-    // And we check that waiting for it will return `None`.
-    if cfg!(target_os = "linux") {
-        assert_eq!(s.process(pid).unwrap().wait(), None);
-    } else {
+    if cfg!(target_os = "windows") {
         // On windows we can get the exit status as long as we have a handle.
-        // On mac and freebsd, no clue why.
         let exit_status = s.process(pid).unwrap().wait();
         assert!(exit_status.is_some());
+    } else {
+        // Now that the process has been reaped, we check that waiting for it will return `None` (can't waitpid twice).
+        assert_eq!(s.process(pid).unwrap().wait(), None);
     }
 }
 
