@@ -104,13 +104,27 @@ fn boot_time_from_clocks() -> Result<u64, Error> {
         if libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut up) == 0
             && libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) == 0
         {
-            Ok((now.tv_sec as u64).saturating_sub(up.tv_sec as u64))
+            Ok(boot_time_from_specs(now, up))
         } else {
             Err(Error::from(
                 "clock_gettime failed: boot time cannot be retrieved",
             ))
         }
     }
+}
+
+/// Computes the boot time in whole seconds from the realtime and boottime clock reads.
+///
+/// The clocks are subtracted with their nanoseconds, so the seconds in the result only
+/// change once per second instead of flickering between two values depending on the
+/// sub-second position of each clock read.
+fn boot_time_from_specs(realtime: libc::timespec, boottime: libc::timespec) -> u64 {
+    let mut seconds = realtime.tv_sec - boottime.tv_sec;
+    let nanoseconds = realtime.tv_nsec - boottime.tv_nsec;
+    if nanoseconds < 0 {
+        seconds -= 1;
+    }
+    seconds.try_into().unwrap_or(0)
 }
 
 pub(crate) struct SystemInfo {
