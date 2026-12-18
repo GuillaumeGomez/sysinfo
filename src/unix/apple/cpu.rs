@@ -1,19 +1,23 @@
 // Take a look at the license at the top of the repository in the LICENSE file.
 
-use crate::sys::utils::get_sys_value;
 use crate::{Cpu, CpuRefreshKind};
 
 use crate::sys::ffi::mach_task_self;
-use libc::{c_char, host_processor_info, mach_port_t};
-use std::mem;
+use libc::{c_char, host_processor_info};
 use std::ops::Deref;
 use std::sync::Arc;
 use std::time::Instant;
 
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    not(feature = "apple-sandbox")
+))]
+use crate::sys::inner::cpu::apple_silicon::*;
+
 pub(crate) struct CpusWrapper {
     pub(crate) global_cpu: CpuUsage,
     pub(crate) cpus: Vec<Cpu>,
-    pub(crate) got_cpu_frequency: bool,
     /// This field is needed to prevent updating when not enough time passed since last update.
     last_update: Option<Instant>,
 }
@@ -23,12 +27,11 @@ impl CpusWrapper {
         Self {
             global_cpu: CpuUsage::new(),
             cpus: Vec::new(),
-            got_cpu_frequency: false,
             last_update: None,
         }
     }
 
-    pub(crate) fn refresh(&mut self, refresh_kind: CpuRefreshKind, port: mach_port_t) {
+    pub(crate) fn refresh(&mut self, refresh_kind: CpuRefreshKind, port: libc::mach_port_t) {
         let need_cpu_usage_update = self
             .last_update
             .is_some_and(|last_update| last_update.elapsed() >= crate::MINIMUM_CPU_UPDATE_INTERVAL);
@@ -37,15 +40,68 @@ impl CpusWrapper {
         if cpus.is_empty() {
             init_cpus(port, cpus, &mut self.global_cpu, refresh_kind);
             self.last_update = Some(Instant::now());
-            self.got_cpu_frequency = refresh_kind.frequency();
-            return;
         }
-        if refresh_kind.frequency() && !self.got_cpu_frequency {
-            let frequency = unsafe { get_cpu_frequency(cpus.first().map_or("", |c| c.brand())) };
-            for proc_ in cpus.iter_mut() {
-                proc_.inner.set_frequency(frequency);
+        if refresh_kind.frequency() {
+            #[cfg(not(all(
+                target_os = "macos",
+                target_arch = "aarch64",
+                not(feature = "apple-sandbox")
+            )))]
+            {
+                let frequency =
+                    unsafe { get_cpu_frequency(cpus.first().map_or("", |c| c.brand())) };
+                for cpu in cpus.iter_mut() {
+                    cpu.inner.frequency = frequency;
+                }
             }
-            self.got_cpu_frequency = true;
+            #[cfg(all(
+                target_os = "macos",
+                target_arch = "aarch64",
+                not(feature = "apple-sandbox")
+            ))]
+            {
+                cpus.sort_by_key(|c| {
+                    c.inner
+                        .name
+                        .strip_prefix("cpu")
+                        .and_then(|n| n.parse::<u32>().ok())
+                });
+
+                let mut frequencies =
+                    get_cpu_frequency(cpus.first().map_or("", |c| c.brand())).unwrap_or_default();
+
+                frequencies.sort_by_key(|(name, _)| {
+                    name.split_once("CPU")
+                        .map(|(prefix, n)| (prefix.to_string(), n.parse::<u32>().ok()))
+                });
+
+                // If there are MCPU channels, MCPU is Performance and PCPU is Super.
+                let has_mcpu = frequencies.iter().any(|(name, _)| name.contains("MCPU"));
+                let iter = |kind: &str| {
+                    frequencies
+                        .iter()
+                        .filter(|(name, _)| name.contains(kind))
+                        .map(|&(_, mhz)| mhz)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                };
+
+                let mut efficiency = iter("ECPU");
+                let mut performance = iter(if has_mcpu { "MCPU" } else { "PCPU" });
+                let mut super_ = iter("PCPU");
+
+                for cpu in &mut *cpus {
+                    let mhz = match cpu.inner.core_type {
+                        AppleSiliconCoreType::Efficiency => efficiency.next(),
+                        AppleSiliconCoreType::Performance => performance.next(),
+                        AppleSiliconCoreType::Super => super_.next(),
+                    };
+
+                    if let Some(mhz) = mhz {
+                        cpu.inner.frequency = mhz;
+                    }
+                }
+            }
         }
         if refresh_kind.usage() && need_cpu_usage_update {
             self.last_update = Some(Instant::now());
@@ -110,9 +166,7 @@ impl Drop for CpuData {
 
 pub(crate) struct CpuUsage {
     percent: f32,
-    data: Arc<CpuData>,
-    // Cannot be frequency for each CPU apparently so we store it in the CPU usage...
-    frequency: u64,
+    pub(crate) data: Arc<CpuData>,
 }
 
 impl CpuUsage {
@@ -120,7 +174,6 @@ impl CpuUsage {
         Self {
             percent: 0.,
             data: Arc::new(CpuData::new(std::ptr::null_mut(), 0)),
-            frequency: 0,
         }
     }
 
@@ -137,7 +190,14 @@ pub(crate) struct CpuInner {
     name: String,
     vendor_id: String,
     brand: String,
-    usage: CpuUsage,
+    pub(crate) usage: CpuUsage,
+    pub(crate) frequency: u64,
+    #[cfg(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        not(feature = "apple-sandbox")
+    ))]
+    core_type: AppleSiliconCoreType,
 }
 
 impl CpuInner {
@@ -147,16 +207,28 @@ impl CpuInner {
         frequency: u64,
         vendor_id: String,
         brand: String,
+        #[cfg(all(
+            target_os = "macos",
+            target_arch = "aarch64",
+            not(feature = "apple-sandbox")
+        ))]
+        core_type: AppleSiliconCoreType,
     ) -> Self {
         Self {
             name,
             usage: CpuUsage {
                 percent: 0.,
                 data: cpu_data,
-                frequency,
             },
+            frequency,
             vendor_id,
             brand,
+            #[cfg(all(
+                target_os = "macos",
+                target_arch = "aarch64",
+                not(feature = "apple-sandbox")
+            ))]
+            core_type,
         }
     }
 
@@ -173,10 +245,6 @@ impl CpuInner {
         Arc::clone(&self.usage.data)
     }
 
-    pub(crate) fn set_frequency(&mut self, frequency: u64) {
-        self.usage.frequency = frequency;
-    }
-
     pub(crate) fn cpu_usage(&self) -> f32 {
         self.usage.percent()
     }
@@ -186,7 +254,7 @@ impl CpuInner {
     }
 
     pub(crate) fn frequency(&self) -> u64 {
-        self.usage.frequency
+        self.frequency
     }
 
     pub(crate) fn vendor_id(&self) -> &str {
@@ -198,6 +266,11 @@ impl CpuInner {
     }
 }
 
+#[cfg(not(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    not(feature = "apple-sandbox")
+)))]
 pub(crate) unsafe fn get_cpu_frequency(#[allow(unused_variables)] brand: &str) -> u64 {
     let mut speed: u64 = 0;
     let mut len = std::mem::size_of::<u64>();
@@ -214,14 +287,7 @@ pub(crate) unsafe fn get_cpu_frequency(#[allow(unused_variables)] brand: &str) -
         return speed / 1_000_000;
     }
 
-    #[cfg(any(target_os = "ios", feature = "apple-sandbox"))]
-    {
-        0
-    }
-    #[cfg(not(any(target_os = "ios", feature = "apple-sandbox")))]
-    unsafe {
-        crate::sys::inner::cpu::get_cpu_frequency(brand)
-    }
+    0
 }
 
 #[inline]
@@ -296,6 +362,11 @@ pub(crate) fn update_cpu_usage<F: FnOnce(Arc<CpuData>, *mut i32) -> (f32, usize)
     }
 }
 
+#[cfg(not(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    not(feature = "apple-sandbox")
+)))]
 pub(crate) fn init_cpus(
     port: libc::mach_port_t,
     cpus: &mut Vec<Cpu>,
@@ -306,15 +377,10 @@ pub(crate) fn init_cpus(
     let mut mib = [libc::CTL_HW as _, libc::HW_NCPU as _];
 
     let (vendor_id, brand) = get_vendor_id_and_brand();
-    let frequency = if refresh_kind.frequency() {
-        unsafe { get_cpu_frequency(&brand) }
-    } else {
-        global_cpu.frequency
-    };
 
     unsafe {
-        if !get_sys_value(
-            mem::size_of::<u32>(),
+        if !crate::sys::utils::get_sys_value(
+            std::mem::size_of::<u32>(),
             &mut num_cpu as *mut _ as *mut _,
             &mut mib,
         ) {
@@ -329,7 +395,7 @@ pub(crate) fn init_cpus(
                 inner: CpuInner::new(
                     format!("{}", i + 1),
                     Arc::clone(&proc_data),
-                    frequency,
+                    0,
                     vendor_id.clone(),
                     brand.clone(),
                 ),

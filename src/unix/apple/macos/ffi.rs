@@ -114,7 +114,7 @@ mod keydata {
 ))]
 pub use keydata::*;
 
-/// Private Apple APIs.
+/// Private Apple APIs for `component`.
 #[cfg(all(
     feature = "component",
     not(feature = "apple-sandbox"),
@@ -185,3 +185,129 @@ mod private {
     target_arch = "aarch64"
 ))]
 pub use private::*;
+
+/// IOReport private API
+/// Based on https://github.com/exelban/stats/blob/95ff9fb0c0bbb45e035f01b4f553d6d9afe37344/Modules/CPU/bridge.h
+#[cfg(all(
+    feature = "system",
+    not(feature = "apple-sandbox"),
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+#[allow(non_snake_case)]
+mod io_report {
+    use core::ffi::c_void;
+    use core::ptr::NonNull;
+
+    use objc2_core_foundation::{CFDictionary, CFMutableDictionary, CFRetained, CFString, CFType};
+
+    #[link(name = "IOReport", kind = "dylib")]
+    unsafe extern "C-unwind" {
+        #[link_name = "IOReportCopyChannelsInGroup"]
+        fn _IOReportCopyChannelsInGroup(
+            a: Option<&CFString>,
+            b: Option<&CFString>,
+            c: u64,
+            d: u64,
+            e: u64,
+        ) -> Option<NonNull<CFDictionary>>;
+
+        pub(crate) fn IOReportMergeChannels(
+            a: &CFDictionary,
+            b: &CFDictionary,
+            null: Option<&CFType>,
+        );
+
+        pub(crate) fn IOReportCreateSubscription(
+            a: *mut c_void,
+            b: &CFMutableDictionary,
+            c: *mut Option<NonNull<CFMutableDictionary>>,
+            d: u64,
+            e: Option<&CFType>,
+        ) -> *const c_void;
+
+        #[link_name = "IOReportCreateSamples"]
+        fn _IOReportCreateSamples(
+            a: *const c_void,
+            b: &CFMutableDictionary,
+            c: Option<&CFType>,
+        ) -> Option<NonNull<CFDictionary>>;
+
+        #[link_name = "IOReportCreateSamplesDelta"]
+        fn _IOReportCreateSamplesDelta(
+            a: &CFDictionary,
+            b: &CFDictionary,
+            c: Option<&CFType>,
+        ) -> Option<NonNull<CFDictionary>>;
+
+        #[link_name = "IOReportChannelGetGroup"]
+        fn _IOReportChannelGetGroup(a: &CFDictionary) -> Option<NonNull<CFString>>;
+
+        #[link_name = "IOReportChannelGetChannelName"]
+        fn _IOReportChannelGetChannelName(a: &CFDictionary) -> Option<NonNull<CFString>>;
+
+        pub(crate) fn IOReportStateGetCount(a: &CFDictionary) -> i32;
+
+        #[link_name = "IOReportStateGetNameForIndex"]
+        fn _IOReportStateGetNameForIndex(a: &CFDictionary, b: i32) -> Option<NonNull<CFString>>;
+
+        pub(crate) fn IOReportStateGetResidency(a: &CFDictionary, b: i32) -> i64;
+    }
+
+    pub(crate) unsafe fn IOReportCopyChannelsInGroup(
+        a: Option<&CFString>,
+        b: Option<&CFString>,
+        c: u64,
+        d: u64,
+        e: u64,
+    ) -> Option<CFRetained<CFDictionary>> {
+        let ret = unsafe { _IOReportCopyChannelsInGroup(a, b, c, d, e) };
+        ret.map(|ret| unsafe { CFRetained::from_raw(ret) })
+    }
+
+    pub(crate) unsafe fn IOReportCreateSamples(
+        a: *const c_void,
+        b: &CFMutableDictionary,
+        c: Option<&CFType>,
+    ) -> Option<CFRetained<CFDictionary>> {
+        let ret = unsafe { _IOReportCreateSamples(a, b, c) };
+        ret.map(|ret| unsafe { CFRetained::from_raw(ret) })
+    }
+
+    pub(crate) unsafe fn IOReportCreateSamplesDelta(
+        a: &CFDictionary,
+        b: &CFDictionary,
+        c: Option<&CFType>,
+    ) -> Option<CFRetained<CFDictionary>> {
+        let ret = unsafe { _IOReportCreateSamplesDelta(a, b, c) };
+        ret.map(|ret| unsafe { CFRetained::from_raw(ret) })
+    }
+
+    pub(crate) unsafe fn IOReportChannelGetGroup(a: &CFDictionary) -> Option<CFRetained<CFString>> {
+        let ret = unsafe { _IOReportChannelGetGroup(a) };
+        ret.map(|ret| unsafe { CFRetained::retain(ret) })
+    }
+
+    pub(crate) unsafe fn IOReportChannelGetChannelName(
+        a: &CFDictionary,
+    ) -> Option<CFRetained<CFString>> {
+        let ret = unsafe { _IOReportChannelGetChannelName(a) };
+        ret.map(|ret| unsafe { CFRetained::retain(ret) })
+    }
+
+    pub(crate) unsafe fn IOReportStateGetNameForIndex(
+        a: &CFDictionary,
+        b: i32,
+    ) -> Option<CFRetained<CFString>> {
+        let ret = unsafe { _IOReportStateGetNameForIndex(a, b) };
+        ret.map(|ret| unsafe { CFRetained::retain(ret) })
+    }
+}
+
+#[cfg(all(
+    feature = "system",
+    not(feature = "apple-sandbox"),
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+pub(crate) use io_report::*;
