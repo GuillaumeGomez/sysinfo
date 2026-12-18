@@ -546,13 +546,18 @@ impl SystemInner {
         let mut raw = MaybeUninit::<libc::utsname>::uninit();
 
         unsafe {
+            // Only the `machine` field is read back, so only that field is
+            // initialized before the call.
+            core::ptr::addr_of_mut!((*raw.as_mut_ptr()).machine).write(core::mem::zeroed());
+
             if libc::uname(raw.as_mut_ptr()) != 0 {
                 return None;
             }
-            let info = raw.assume_init();
+            let machine: &[libc::c_char] = &*core::ptr::addr_of!((*raw.as_ptr()).machine);
+
             // Converting `&[i8]` to `&[u8]`.
             let machine: &[u8] =
-                std::slice::from_raw_parts(info.machine.as_ptr() as *const _, info.machine.len());
+                std::slice::from_raw_parts(machine.as_ptr() as *const _, machine.len());
 
             CStr::from_bytes_until_nul(machine)
                 .ok()
