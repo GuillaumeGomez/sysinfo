@@ -104,7 +104,15 @@ fn boot_time_from_clocks() -> Result<u64, Error> {
         if libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut up) == 0
             && libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) == 0
         {
-            Ok((now.tv_sec as u64).saturating_sub(up.tv_sec as u64))
+            let mut seconds = (now.tv_sec as u64).saturating_sub(up.tv_sec as u64);
+            // If we have 2.1 - 1.9, only 0.2 seconds passed, so we shouldn't count it as a full
+            // second.
+            // Also, both values are between 0 and 999 999 999, so no need for `saturating_sub`.
+            let nanoseconds = now.tv_nsec.saturating_sub(up.tv_nsec);
+            if nanoseconds < 0 {
+                seconds = seconds.saturating_sub(1);
+            }
+            Ok(seconds)
         } else {
             Err(Error::from(
                 "clock_gettime failed: boot time cannot be retrieved",
