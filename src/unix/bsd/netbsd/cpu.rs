@@ -136,6 +136,11 @@ impl CpuInner {
         self.frequency
     }
 
+    // No max-frequency sysctl is queried on NetBSD yet.
+    pub(crate) fn max_frequency(&self) -> u64 {
+        0
+    }
+
     pub(crate) fn vendor_id(&self) -> &str {
         &self.vendor_id
     }

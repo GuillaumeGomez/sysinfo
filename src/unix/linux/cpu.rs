@@ -125,6 +125,7 @@ impl CpusWrapper {
                                     parts.next().map(to_u64).unwrap_or(0),
                                     parts.next().map(to_u64).unwrap_or(0),
                                     0,
+                                    0,
                                     vendor_id,
                                     brand,
                                 ),
@@ -182,10 +183,13 @@ impl CpusWrapper {
                 val.iter_mut()
             }
 
-            // `get_cpu_frequency` is very slow, so better run it in parallel.
+            // Reading frequencies is slow, so better run it in parallel.
             iter_mut(&mut self.cpus)
                 .enumerate()
-                .for_each(|(pos, proc_)| proc_.inner.frequency = get_cpu_frequency(pos));
+                .for_each(|(pos, proc_)| {
+                    proc_.inner.frequency = get_cpu_frequency(pos);
+                    proc_.inner.max_frequency = get_cpu_max_frequency(pos);
+                });
 
             self.got_cpu_frequency = true;
         }
@@ -375,6 +379,7 @@ pub(crate) struct CpuInner {
     usage: CpuUsage,
     pub(crate) name: String,
     pub(crate) frequency: u64,
+    pub(crate) max_frequency: u64,
     pub(crate) vendor_id: String,
     pub(crate) brand: String,
 }
@@ -393,6 +398,7 @@ impl CpuInner {
         guest: u64,
         guest_nice: u64,
         frequency: u64,
+        max_frequency: u64,
         vendor_id: String,
         brand: String,
     ) -> Self {
@@ -402,6 +408,7 @@ impl CpuInner {
             ),
             name: name.to_owned(),
             frequency,
+            max_frequency,
             vendor_id,
             brand,
         }
@@ -438,6 +445,11 @@ impl CpuInner {
         self.frequency
     }
 
+    /// Returns the CPU maximum frequency in MHz.
+    pub(crate) fn max_frequency(&self) -> u64 {
+        self.max_frequency
+    }
+
     pub(crate) fn vendor_id(&self) -> &str {
         &self.vendor_id
     }
@@ -445,6 +457,26 @@ impl CpuInner {
     pub(crate) fn brand(&self) -> &str {
         &self.brand
     }
+}
+
+fn parse_frequency_khz(freq: &str) -> u64 {
+    freq.trim()
+        .parse::<u64>()
+        .map(|freq| freq / 1000)
+        .unwrap_or(0)
+}
+
+pub(crate) fn get_cpu_max_frequency(cpu_core_index: usize) -> u64 {
+    let mut s = String::new();
+    if File::open(format!(
+        "/sys/devices/system/cpu/cpu{cpu_core_index}/cpufreq/cpuinfo_max_freq"
+    ))
+    .and_then(|mut f| f.read_to_string(&mut s))
+    .is_ok()
+    {
+        return parse_frequency_khz(&s);
+    }
+    0
 }
 
 pub(crate) fn get_cpu_frequency(cpu_core_index: usize) -> u64 {
@@ -799,6 +831,11 @@ fn build_cpus_from_cpuinfo(
                     } else {
                         0
                     },
+                    if refresh_frequency {
+                        get_cpu_max_frequency(index)
+                    } else {
+                        0
+                    },
                     vendor_id,
                     brand,
                 ),
@@ -939,7 +976,15 @@ fn get_vendor_id_and_brand_inner(data: &str) -> HashMap<usize, (String, String)>
 
 #[cfg(test)]
 mod test {
-    use super::get_vendor_id_and_brand_inner;
+    use super::{get_vendor_id_and_brand_inner, parse_frequency_khz};
+
+    #[test]
+    fn test_parse_frequency_khz() {
+        assert_eq!(parse_frequency_khz("5157895\n"), 5157);
+        assert_eq!(parse_frequency_khz(" 3289474 \n"), 3289);
+        assert_eq!(parse_frequency_khz(""), 0);
+        assert_eq!(parse_frequency_khz("invalid"), 0);
+    }
 
     // The iterator was skipping the `is_new_processor` check because we already moved past
     // the line where `processor]\t` is located.
