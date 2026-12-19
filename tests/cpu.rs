@@ -46,3 +46,28 @@ fn test_too_rapid_cpu_refresh() {
 
     assert!(s.cpus().iter().any(|c| !c.usage().is_nan()));
 }
+
+#[test]
+fn test_cpu_max_frequency() {
+    let Ok(mut s) = sysinfo::System::new() else {
+        return;
+    };
+    s.refresh_cpu_specifics(sysinfo::CpuRefreshKind::nothing());
+    for cpu in s.cpus() {
+        assert_eq!(cpu.frequency(), 0);
+        assert_eq!(cpu.max_frequency(), 0);
+    }
+
+    s.refresh_cpu_specifics(sysinfo::CpuRefreshKind::nothing().with_frequency());
+    assert!(!s.cpus().is_empty());
+    #[cfg(target_os = "linux")]
+    for (index, cpu) in s.cpus().iter().enumerate() {
+        let path = format!("/sys/devices/system/cpu/cpu{index}/cpufreq/cpuinfo_max_freq");
+        let expected = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|data| data.trim().parse::<u64>().ok())
+            .map(|freq| freq / 1000)
+            .unwrap_or(0);
+        assert_eq!(cpu.max_frequency(), expected, "mismatch for {path}");
+    }
+}

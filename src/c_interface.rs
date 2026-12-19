@@ -587,6 +587,22 @@ pub extern "C" fn sysinfo_cpu_frequency(system: CSystem) -> u64 {
     }
 }
 
+/// Equivalent of [`cpu::max_frequency()`].
+#[unsafe(no_mangle)]
+pub extern "C" fn sysinfo_cpu_max_frequency(system: CSystem) -> u64 {
+    assert!(!system.is_null());
+    unsafe {
+        let system: Box<System> = Box::from_raw(system as *mut System);
+        let freq = system
+            .cpus()
+            .first()
+            .map(|cpu| cpu.max_frequency())
+            .unwrap_or(0);
+        let _ = Box::into_raw(system);
+        freq
+    }
+}
+
 /// Equivalent of [`System::name()`][crate::System#method.name].
 #[unsafe(no_mangle)]
 pub extern "C" fn sysinfo_system_name() -> RString {

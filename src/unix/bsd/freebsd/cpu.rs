@@ -44,6 +44,7 @@ impl CpusWrapper {
     pub(crate) fn refresh(&mut self, refresh_kind: CpuRefreshKind) {
         if self.cpus.is_empty() {
             let mut frequency = 0;
+            let mut max_frequency = 0;
 
             // We get the CPU vendor ID in here.
             let vendor_id =
@@ -54,9 +55,15 @@ impl CpusWrapper {
                     unsafe {
                         frequency = get_frequency_for_cpu(pos);
                     }
+                    max_frequency = get_max_frequency_for_cpu(pos);
                 }
                 self.cpus.push(Cpu {
-                    inner: CpuInner::new(format!("cpu {pos}"), vendor_id.clone(), frequency),
+                    inner: CpuInner::new(
+                        format!("cpu {pos}"),
+                        vendor_id.clone(),
+                        frequency,
+                        max_frequency,
+                    ),
                 });
             }
             self.got_cpu_frequency = refresh_kind.frequency();
@@ -65,6 +72,7 @@ impl CpusWrapper {
                 unsafe {
                     proc_.inner.frequency = get_frequency_for_cpu(pos);
                 }
+                proc_.inner.max_frequency = get_max_frequency_for_cpu(pos);
             }
             self.got_cpu_frequency = true;
         }
@@ -118,15 +126,17 @@ pub(crate) struct CpuInner {
     name: String,
     pub(crate) vendor_id: String,
     pub(crate) frequency: u64,
+    pub(crate) max_frequency: u64,
 }
 
 impl CpuInner {
-    pub(crate) fn new(name: String, vendor_id: String, frequency: u64) -> Self {
+    pub(crate) fn new(name: String, vendor_id: String, frequency: u64, max_frequency: u64) -> Self {
         Self {
             cpu_usage: 0.,
             name,
             vendor_id,
             frequency,
+            max_frequency,
         }
     }
 
@@ -142,6 +152,10 @@ impl CpuInner {
         self.frequency
     }
 
+    pub(crate) fn max_frequency(&self) -> u64 {
+        self.max_frequency
+    }
+
     pub(crate) fn vendor_id(&self) -> &str {
         &self.vendor_id
     }
@@ -149,6 +163,21 @@ impl CpuInner {
     pub(crate) fn brand(&self) -> &str {
         ""
     }
+}
+
+fn parse_freq_levels(levels: &str) -> u64 {
+    levels
+        .split_whitespace()
+        .filter_map(|level| level.split(':').next())
+        .filter_map(|freq| freq.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0)
+}
+
+fn get_max_frequency_for_cpu(cpu_nb: usize) -> u64 {
+    get_sys_value_str_by_name(format!("dev.cpu.{cpu_nb}.freq_levels\0").as_bytes())
+        .map(|levels| parse_freq_levels(&levels))
+        .unwrap_or(0)
 }
 
 unsafe fn get_frequency_for_cpu(cpu_nb: usize) -> u64 {
@@ -202,5 +231,18 @@ impl<T: Clone> VecSwitcher<T> {
 
     pub fn get_new(&self) -> &[T] {
         if self.first { &self.v2 } else { &self.v1 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_freq_levels;
+
+    #[test]
+    fn test_parse_freq_levels() {
+        assert_eq!(parse_freq_levels("2201:0 2200:0 1900:0"), 2201);
+        assert_eq!(parse_freq_levels("800:0 2100:0"), 2100);
+        assert_eq!(parse_freq_levels(""), 0);
+        assert_eq!(parse_freq_levels("broken 1500:0"), 1500);
     }
 }

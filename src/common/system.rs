@@ -2750,6 +2750,7 @@ It will retrieve the following information:
 ///
 ///     for cpu in system.cpus() {
 ///         assert_eq!(cpu.frequency(), 0);
+///         assert_eq!(cpu.max_frequency(), 0);
 ///     }
 /// }
 /// ```
@@ -3099,6 +3100,25 @@ impl Cpu {
     pub fn frequency(&self) -> u64 {
         self.inner.frequency()
     }
+
+    /// Returns the CPU's maximum frequency (in MHz).
+    ///
+    /// Returns `0` if the maximum frequency is not available on this system.
+    ///
+    /// ```no_run
+    /// use sysinfo::{System, RefreshKind, CpuRefreshKind};
+    ///
+    /// if let Ok(s) = System::new_with_specifics(
+    ///     RefreshKind::nothing().with_cpu(CpuRefreshKind::everything()),
+    /// ) {
+    ///     for cpu in s.cpus() {
+    ///         println!("{}", cpu.max_frequency());
+    ///     }
+    /// }
+    /// ```
+    pub fn max_frequency(&self) -> u64 {
+        self.inner.max_frequency()
+    }
 }
 
 #[cfg(test)]
@@ -3135,10 +3155,12 @@ mod test {
         s.refresh_processes(ProcessesToUpdate::All, false);
         for proc_ in s.cpus() {
             assert_eq!(proc_.frequency(), 0);
+            assert_eq!(proc_.max_frequency(), 0);
         }
         s.refresh_cpu_usage();
         for proc_ in s.cpus() {
             assert_eq!(proc_.frequency(), 0);
+            assert_eq!(proc_.max_frequency(), 0);
         }
         // In a VM, it'll fail.
         if std::env::var("APPLE_CI").is_ok()
@@ -3150,6 +3172,14 @@ mod test {
         s.refresh_cpu_specifics(CpuRefreshKind::everything());
         for proc_ in s.cpus() {
             assert_ne!(proc_.frequency(), 0);
+        }
+        // Not every Linux system exposes cpufreq (containers and many VMs don't).
+        let linux_has_cpufreq =
+            std::path::Path::new("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq").exists();
+        if !cfg!(target_os = "linux") || linux_has_cpufreq {
+            for proc_ in s.cpus() {
+                assert_ne!(proc_.max_frequency(), 0);
+            }
         }
     }
 

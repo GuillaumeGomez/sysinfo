@@ -131,6 +131,7 @@ impl Serialize for crate::Cpu {
             Box::new(|s| s.serialize_field("vendor_id", &self.vendor_id())),
             Box::new(|s| s.serialize_field("brand", &self.brand())),
             Box::new(|s| s.serialize_field("frequency", &self.frequency())),
+            Box::new(|s| s.serialize_field("max_frequency", &self.max_frequency())),
         ];
         serialize_struct::<S>("Cpu", serializer, fields)
     }

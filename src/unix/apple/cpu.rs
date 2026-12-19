@@ -41,9 +41,12 @@ impl CpusWrapper {
             return;
         }
         if refresh_kind.frequency() && !self.got_cpu_frequency {
-            let frequency = unsafe { get_cpu_frequency(cpus.first().map_or("", |c| c.brand())) };
+            let brand = cpus.first().map_or("", |c| c.brand());
+            let frequency = unsafe { get_cpu_frequency(brand) };
+            let max_frequency = unsafe { get_cpu_max_frequency(brand) };
             for proc_ in cpus.iter_mut() {
                 proc_.inner.set_frequency(frequency);
+                proc_.inner.set_max_frequency(max_frequency);
             }
             self.got_cpu_frequency = true;
         }
@@ -138,6 +141,7 @@ pub(crate) struct CpuInner {
     vendor_id: String,
     brand: String,
     usage: CpuUsage,
+    max_frequency: u64,
 }
 
 impl CpuInner {
@@ -145,6 +149,7 @@ impl CpuInner {
         name: String,
         cpu_data: Arc<CpuData>,
         frequency: u64,
+        max_frequency: u64,
         vendor_id: String,
         brand: String,
     ) -> Self {
@@ -157,6 +162,7 @@ impl CpuInner {
             },
             vendor_id,
             brand,
+            max_frequency,
         }
     }
 
@@ -177,6 +183,10 @@ impl CpuInner {
         self.usage.frequency = frequency;
     }
 
+    pub(crate) fn set_max_frequency(&mut self, max_frequency: u64) {
+        self.max_frequency = max_frequency;
+    }
+
     pub(crate) fn cpu_usage(&self) -> f32 {
         self.usage.percent()
     }
@@ -187,6 +197,10 @@ impl CpuInner {
 
     pub(crate) fn frequency(&self) -> u64 {
         self.usage.frequency
+    }
+
+    pub(crate) fn max_frequency(&self) -> u64 {
+        self.max_frequency
     }
 
     pub(crate) fn vendor_id(&self) -> &str {
@@ -220,6 +234,33 @@ pub(crate) unsafe fn get_cpu_frequency(#[allow(unused_variables)] brand: &str) -
     }
     #[cfg(not(any(target_os = "ios", feature = "apple-sandbox")))]
     unsafe {
+        crate::sys::inner::cpu::get_cpu_frequency(brand)
+    }
+}
+
+pub(crate) unsafe fn get_cpu_max_frequency(#[allow(unused_variables)] brand: &str) -> u64 {
+    let mut speed: u64 = 0;
+    let mut len = std::mem::size_of::<u64>();
+    if unsafe {
+        libc::sysctlbyname(
+            "hw.cpufrequency_max".as_ptr() as *const _,
+            &mut speed as *mut _ as _,
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == 0
+    {
+        return speed / 1_000_000;
+    }
+
+    #[cfg(any(target_os = "ios", feature = "apple-sandbox"))]
+    {
+        0
+    }
+    #[cfg(not(any(target_os = "ios", feature = "apple-sandbox")))]
+    unsafe {
+        // On Apple Silicon the top entry of the voltage-states table is the maximum frequency.
         crate::sys::inner::cpu::get_cpu_frequency(brand)
     }
 }
@@ -311,6 +352,11 @@ pub(crate) fn init_cpus(
     } else {
         global_cpu.frequency
     };
+    let max_frequency = if refresh_kind.frequency() {
+        unsafe { get_cpu_max_frequency(&brand) }
+    } else {
+        0
+    };
 
     unsafe {
         if !get_sys_value(
@@ -330,6 +376,7 @@ pub(crate) fn init_cpus(
                     format!("{}", i + 1),
                     Arc::clone(&proc_data),
                     frequency,
+                    max_frequency,
                     vendor_id.clone(),
                     brand.clone(),
                 ),

@@ -7,6 +7,7 @@ impl std::fmt::Debug for crate::Cpu {
             .field("name", &self.name())
             .field("CPU usage", &self.usage())
             .field("frequency", &self.frequency())
+            .field("max frequency", &self.max_frequency())
             .field("vendor ID", &self.vendor_id())
             .field("brand", &self.brand())
             .finish()

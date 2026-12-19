@@ -271,8 +271,9 @@ impl CpusWrapper {
     pub fn get_frequencies(&mut self) {
         let frequencies = get_frequencies(self.cpus.len());
 
-        for (cpu, frequency) in self.cpus.iter_mut().zip(frequencies) {
+        for (cpu, (frequency, max_frequency)) in self.cpus.iter_mut().zip(frequencies) {
             cpu.inner.set_frequency(frequency);
+            cpu.inner.set_max_frequency(max_frequency);
         }
     }
 }
@@ -294,6 +295,7 @@ pub(crate) struct CpuInner {
     usage: CpuUsage,
     brand: String,
     frequency: u64,
+    max_frequency: u64,
 }
 
 impl CpuInner {
@@ -309,6 +311,10 @@ impl CpuInner {
         self.frequency
     }
 
+    pub(crate) fn max_frequency(&self) -> u64 {
+        self.max_frequency
+    }
+
     pub(crate) fn vendor_id(&self) -> &str {
         &self.vendor_id
     }
@@ -322,6 +328,7 @@ impl CpuInner {
         vendor_id: String,
         brand: String,
         frequency: u64,
+        max_frequency: u64,
     ) -> Self {
         Self {
             name,
@@ -332,6 +339,7 @@ impl CpuInner {
             vendor_id,
             brand,
             frequency,
+            max_frequency,
         }
     }
 
@@ -341,6 +349,10 @@ impl CpuInner {
 
     pub(crate) fn set_frequency(&mut self, value: u64) {
         self.frequency = value;
+    }
+
+    pub(crate) fn set_max_frequency(&mut self, value: u64) {
+        self.max_frequency = value;
     }
 }
 
@@ -465,7 +477,7 @@ pub(crate) fn get_key_used(p: &mut Cpu) -> &mut Option<KeyHandler> {
 // If your PC has 64 or fewer logical cpus installed, the above code will work fine. However,
 // if your PC has more than 64 logical cpus installed, use GetActiveCpuCount() or
 // GetLogicalCpuInformation() to determine the total number of logical cpus installed.
-pub(crate) fn get_frequencies(nb_cpus: usize) -> Vec<u64> {
+pub(crate) fn get_frequencies(nb_cpus: usize) -> Vec<(u64, u64)> {
     let size = nb_cpus * mem::size_of::<PROCESSOR_POWER_INFORMATION>();
     let mut infos: Vec<PROCESSOR_POWER_INFORMATION> = Vec::with_capacity(nb_cpus);
 
@@ -483,12 +495,12 @@ pub(crate) fn get_frequencies(nb_cpus: usize) -> Vec<u64> {
             // infos.Number
             return infos
                 .into_iter()
-                .map(|i| i.CurrentMhz as u64)
+                .map(|i| (i.CurrentMhz as u64, i.MaxMhz as u64))
                 .collect::<Vec<_>>();
         }
     }
     sysinfo_debug!("get_frequencies: CallNtPowerInformation failed");
-    vec![0; nb_cpus]
+    vec![(0, 0); nb_cpus]
 }
 
 pub(crate) fn get_physical_core_count() -> Result<usize, SError> {
@@ -581,16 +593,17 @@ fn init_cpus(refresh_kind: CpuRefreshKind) -> Vec<Cpu> {
         let frequencies = if refresh_kind.frequency() {
             get_frequencies(nb_cpus)
         } else {
-            vec![0; nb_cpus]
+            vec![(0, 0); nb_cpus]
         };
         let mut ret = Vec::with_capacity(nb_cpus + 1);
-        for (nb, frequency) in frequencies.iter().enumerate() {
+        for (nb, (frequency, max_frequency)) in frequencies.iter().enumerate() {
             ret.push(Cpu {
                 inner: CpuInner::new_with_values(
                     format!("CPU {}", nb + 1),
                     vendor_id.clone(),
                     brand.clone(),
                     *frequency,
+                    *max_frequency,
                 ),
             });
         }

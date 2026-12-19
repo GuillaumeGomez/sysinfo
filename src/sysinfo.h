@@ -70,6 +70,7 @@ size_t      sysinfo_networks_transmitted(CNetworks networks);
 RString     sysinfo_cpu_vendor_id(CSystem system);
 RString     sysinfo_cpu_brand(CSystem system);
 uint64_t    sysinfo_cpu_frequency(CSystem system);
+uint64_t    sysinfo_cpu_max_frequency(CSystem system);
 
 RString     sysinfo_system_name();
 RString     sysinfo_system_kernel_version();
