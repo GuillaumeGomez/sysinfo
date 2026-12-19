@@ -554,6 +554,8 @@ impl SystemInner {
         let mut raw = MaybeUninit::<libc::utsname>::uninit();
 
         unsafe {
+            // We only read the `machine` field so only this one needs to be zeroed.
+            (*raw.as_mut_ptr()).machine.fill(0);
             if libc::uname(raw.as_mut_ptr()) != 0 {
                 return None;
             }
