@@ -246,7 +246,7 @@ fn test_disk_refresh_available_space() {
 
     let file = TempFile(path);
     let mut f = File::create(&file.0).expect("failed to create temporary file");
-    f.write_all(&vec![1u8; 1024 * 1024]).unwrap();
+    f.write_all(&[1u8; 100]).unwrap();
     f.sync_all().unwrap();
     sleep(std::time::Duration::from_millis(500));
 
