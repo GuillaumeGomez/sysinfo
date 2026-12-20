@@ -208,3 +208,50 @@ fn test_disks_usage() {
     // just verify the number is non-zero.
     assert!(written_bytes > 0);
 }
+
+// `Disk::refresh_specifics` used to return the values read when the disk was listed, forever.
+#[test]
+#[cfg(all(target_os = "macos", not(feature = "apple-sandbox")))]
+fn test_disk_refresh_available_space() {
+    if should_skip() {
+        return;
+    }
+
+    // Removes the file even if the test fails.
+    struct TempFile(PathBuf);
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = remove_file(&self.0);
+        }
+    }
+
+    let dir = match std::env::var("CARGO_TARGET_DIR") {
+        Ok(p) => PathBuf::from(p),
+        _ => PathBuf::from("target"),
+    };
+    let path = dir
+        .canonicalize()
+        .expect("failed to canonicalize target directory")
+        .join(format!("available_space_{}.tmp", std::process::id()));
+
+    let storage = DiskRefreshKind::nothing().with_storage();
+    let mut disks = Disks::new_with_refreshed_list_specifics(storage).unwrap();
+    let disk = disks
+        .iter_mut()
+        .filter(|disk| path.starts_with(disk.mount_point()))
+        .max_by_key(|disk| disk.mount_point().as_os_str().len())
+        .expect("no disk holds the target directory");
+    assert!(disk.refresh_specifics(storage));
+    let before = disk.available_space();
+
+    let file = TempFile(path);
+    let mut f = File::create(&file.0).expect("failed to create temporary file");
+    f.write_all(&[1u8; 100]).unwrap();
+    f.sync_all().unwrap();
+    sleep(std::time::Duration::from_millis(500));
+
+    assert!(disk.refresh_specifics(storage));
+    // Other processes use the disk too, so the exact difference can't be checked, only that the
+    // value isn't the one read before.
+    assert_ne!(disk.available_space(), before);
+}
