@@ -7,8 +7,8 @@ use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFURL, kCFAllocatorDefault,
     kCFTypeArrayCallBacks, kCFURLVolumeAvailableCapacityForImportantUsageKey,
     kCFURLVolumeAvailableCapacityKey, kCFURLVolumeIsBrowsableKey, kCFURLVolumeIsEjectableKey,
-    kCFURLVolumeIsInternalKey, kCFURLVolumeIsLocalKey, kCFURLVolumeIsRemovableKey,
-    kCFURLVolumeNameKey, kCFURLVolumeTotalCapacityKey, kCFURLVolumeUUIDStringKey,
+    kCFURLVolumeIsInternalKey, kCFURLVolumeIsRemovableKey, kCFURLVolumeNameKey,
+    kCFURLVolumeTotalCapacityKey, kCFURLVolumeUUIDStringKey,
 };
 
 use libc::c_void;
@@ -119,6 +119,10 @@ impl DiskInner {
                     kCFURLVolumeAvailableCapacityKey,
                     kCFURLVolumeAvailableCapacityForImportantUsageKey,
                 ]) {
+                    // `volume_url` is kept between refreshes, and a `CFURL` caches the resource
+                    // values it returns, so without this the first values would be returned
+                    // forever.
+                    self.volume_url.clear_resource_property_cache();
                     match get_disk_properties(&self.volume_url, &requested_properties) {
                         Some(disk_props) => {
                             match get_int_value(&disk_props, kCFURLVolumeTotalCapacityKey) {
@@ -158,6 +162,15 @@ impl DiskInner {
 
     fn refresh_kind(&mut self, refresh_kind: DiskRefreshKind) {
         if refresh_kind.kind() && self.type_ == DiskKind::Unknown(-1) {
+            // Notes: `vfs_fsadd` is used to register fs types by macOS kernel extensions:
+            // https://github.com/search?q=org%3Aapple-oss-distributions+vfs_fsadd&type=code
+            // Not supported: AFP server has been removed in macOS 11; client deprecated in macOS 15 and
+            // removed in macOS 27.
+            if self.file_system == "smbfs" || self.file_system == "nfs" {
+                self.type_ = DiskKind::Network;
+                return;
+            }
+
             #[cfg(target_os = "macos")]
             {
                 match self
@@ -267,12 +280,11 @@ unsafe fn get_list(container: &mut Vec<Disk>, refresh_kind: DiskRefreshKind) {
             disks
         };
 
-        // Currently we query maximum 10 properties.
-        let mut properties = Vec::with_capacity(10);
+        // Currently we query maximum 9 properties.
+        let mut properties = Vec::with_capacity(9);
         // "mandatory" information
         properties.push(kCFURLVolumeNameKey);
         properties.push(kCFURLVolumeIsBrowsableKey);
-        properties.push(kCFURLVolumeIsLocalKey);
         properties.push(kCFURLVolumeUUIDStringKey);
 
         // is_removable
@@ -296,6 +308,13 @@ unsafe fn get_list(container: &mut Vec<Disk>, refresh_kind: DiskRefreshKind) {
         };
 
         for c_disk in raw_disks {
+            // `getfsstat` already tells whether a file system is local, so remote ones are
+            // skipped here, before any of their properties are requested: getting them means
+            // asking the server behind the volume, which hangs if it stops answering.
+            if !refresh_kind.network() && (c_disk.f_flags & libc::MNT_LOCAL as u32) == 0 {
+                continue;
+            }
+
             let volume_url = match CFURL::from_file_system_representation(
                 kCFAllocatorDefault,
                 c_disk.f_mntonname.as_ptr() as *const _,
@@ -328,15 +347,6 @@ unsafe fn get_list(container: &mut Vec<Disk>, refresh_kind: DiskRefreshKind) {
             // To avoid seemingly duplicating many disks and creating an inaccurate view of the system's
             // resources, these are skipped entirely.
             if !browsable {
-                continue;
-            }
-
-            let local_only = get_bool_value(&prop_dict, kCFURLVolumeIsLocalKey).unwrap_or(true);
-
-            // Skip any drive that is not locally attached to the system.
-            //
-            // This includes items like SMB mounts, and matches the other platform's behavior.
-            if !local_only {
                 continue;
             }
 

@@ -7,7 +7,7 @@ mod ffi;
 mod utils;
 
 cfg_select! {
-    all(target_os = "macos", any(feature = "disk", feature = "system", feature = "component")) => {
+    all(target_os = "macos", any(feature = "disk", feature = "system", feature = "component", feature = "network")) => {
         pub(crate) mod macos;
         pub(crate) use self::macos as inner;
     }
@@ -86,9 +86,6 @@ cfg_select! {
     }
     _ => {}
 }
-
-#[doc = include_str!("../../../md_doc/is_supported.md")]
-pub const IS_SUPPORTED_SYSTEM: bool = true;
 
 // Make formattable by rustfmt.
 #[cfg(any())]

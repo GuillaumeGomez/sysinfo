@@ -10,14 +10,14 @@ concurrency:
 
 env:
   RUSTFLAGS: -Dwarnings
-  CROSS_VERSION: git:167aa99f5c460bb88e9c8b31065f11a3325c9c73
+  CROSS_VERSION: git:74e99b2223de06166f8cdcc1af7f1308ec52baf4
   CROSS_REPOSITORY: https://github.com/GuillaumeGomez/cross
 
 jobs:
   rustfmt:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable
@@ -38,7 +38,7 @@ jobs:
           - macos-latest
           - windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: nightly
@@ -57,9 +57,6 @@ jobs:
           - { os: 'ubuntu-latest',  target: 'i686-unknown-linux-gnu',   cross: true }
           - { os: 'macos-latest',   target: 'x86_64-apple-darwin',      cross: false }
           - { os: 'windows-latest', target: 'x86_64-pc-windows-msvc',   cross: false }
-          ## iOS
-          - { os: 'macos-latest', target: 'aarch64-apple-ios', cross: true }
-          - { os: 'macos-latest', target: 'x86_64-apple-ios', cross: true }
           ## ARM64
           - { os: 'ubuntu-latest', target: 'aarch64-unknown-linux-gnu',  cross: true }
           - { os: 'ubuntu-latest', target: 'aarch64-unknown-linux-musl', cross: true }
@@ -77,7 +74,7 @@ jobs:
         toolchain:
           - "1.95.0"  # minimum supported rust version
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -258,7 +255,7 @@ jobs:
           repository-url: ${{ env.CROSS_REPOSITORY }}
 
       - name: Check (Apple app store restrictions)
-        if: matrix.triple.os == 'macos-latest'
+        if: contains(matrix.triple.target, 'apple')
         uses: ClementTsang/cargo-action@v0.0.7
         with:
           command: check
@@ -268,7 +265,7 @@ jobs:
           repository-url: ${{ env.CROSS_REPOSITORY }}
 
       - name: Check without multithreading (Apple app store restrictions)
-        if: matrix.triple.os == 'macos-latest'
+        if: contains(matrix.triple.target, 'apple')
         uses: ClementTsang/cargo-action@v0.0.7
         with:
           command: check
@@ -301,7 +298,7 @@ jobs:
           - "1.95.0"  # minimum supported rust version
           - nightly
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -317,8 +314,19 @@ jobs:
         if: matrix.os != 'macos-latest'
         env:
           RUST_BACKTRACE: full
+      - name: Execute tests (not mac, multithread feature)
+        run: cargo test --features multithread
+        if: matrix.os != 'macos-latest'
+        env:
+          RUST_BACKTRACE: full
       - name: Execute tests (mac)
         run: cargo test -- --test-threads 1
+        if: matrix.os == 'macos-latest'
+        env:
+          RUST_BACKTRACE: full
+          APPLE_CI: 1 # FIXME: remove this once CI mac tests are fixed
+      - name: Execute tests (mac, multithread feature)
+        run: cargo test --features multithread -- --test-threads 1
         if: matrix.os == 'macos-latest'
         env:
           RUST_BACKTRACE: full
@@ -348,7 +356,7 @@ jobs:
   c_interface:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable
@@ -361,7 +369,7 @@ jobs:
         toolchain:
           - "1.95.0" # minimum supported rust version
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ matrix.toolchain }}

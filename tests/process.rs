@@ -633,14 +633,10 @@ fn test_wait_child() {
         s.refresh_processes(ProcessesToUpdate::Some(&[pid]), true),
         0
     );
-    if std::env::var("NETBSD_CI").is_ok() {
-        // FIXME
-        return;
-    }
+
     assert!(before.elapsed() < std::time::Duration::from_millis(1000));
 }
 
-#[allow(clippy::zombie_processes)]
 #[test]
 fn test_wait_non_child() {
     if !cfg!(target_os = "linux") || cfg!(feature = "apple-sandbox") {
@@ -650,15 +646,21 @@ fn test_wait_non_child() {
 
     let before = std::time::Instant::now();
 
-    // spawn non child process.
-    let p = std::process::Command::new("setsid")
-        .arg("-w")
-        .arg("sleep")
-        .arg("2")
-        .stdout(std::process::Stdio::null())
-        .spawn()
+    // Spawn child process that spawns its own child and die.
+    // The grandchild will become an orphan and be adopted.
+    let child_output = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("sleep 2 >/dev/null 2>&1 & echo $!")
+        .output()
         .unwrap();
-    let pid = Pid::from_u32(p.id());
+
+    let pid = Pid::from_u32(
+        String::from_utf8_lossy(&child_output.stdout)
+            .as_ref()
+            .trim()
+            .parse::<u32>()
+            .unwrap(),
+    );
 
     s.refresh_processes(ProcessesToUpdate::Some(&[pid]), false);
     let process = s.process(pid).expect("Process not found!");
@@ -666,7 +668,7 @@ fn test_wait_non_child() {
     // Wait for a non child process.
     process.wait();
 
-    // Child process should not be present.
+    // The process should not be present.
     assert_eq!(
         s.refresh_processes(ProcessesToUpdate::Some(&[pid]), true),
         0
@@ -1133,16 +1135,26 @@ fn test_tasks() {
     let pid = sysinfo::get_current_pid().expect("failed to get current pid");
     let old_tasks = get_tasks(&system, pid);
 
-    // Spawn a thread to increase the task count
+    // Spawn a thread to increase the task count.
     let scheduler = std::thread::spawn(move || {
+        // With the `multithread` feature enabled, tasks may appear/disappear while the test is running,
+        // so instead we just check if our thread is listed.
+        //
+        // `/proc/thread-self` is a symlink to `/proc/<pid>/task/<tid>`.
+        let tid: Pid = std::fs::read_link("/proc/thread-self")
+            .expect("failed to read `/proc/thread-self`")
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.parse().ok())
+            .expect("failed to get current thread id");
+        assert!(!old_tasks.contains(&tid));
+
         system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
             ProcessRefreshKind::nothing(),
         );
-
-        // Try to remove flakyness a bit.
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(get_tasks(&system, pid).contains(&tid));
 
         let mut system_new = System::new_with_specifics(RefreshKind::nothing()).unwrap();
         system_new.refresh_processes_specifics(
@@ -1150,10 +1162,7 @@ fn test_tasks() {
             true,
             ProcessRefreshKind::nothing(),
         );
-
-        let new_tasks = get_tasks(&system, pid);
-        assert_ne!(old_tasks, new_tasks);
-        assert_eq!(new_tasks, get_tasks(&system_new, pid));
+        assert!(get_tasks(&system_new, pid).contains(&tid));
     });
     scheduler.join().expect("Scheduler panicked");
 }
@@ -1202,14 +1211,13 @@ fn test_wait() {
     let mut s2 = System::new().unwrap();
     s2.refresh_processes_specifics(ProcessesToUpdate::All, false, ProcessRefreshKind::nothing());
     assert!(s2.process(pid).is_none());
-    // And we check that waiting for it will return `None`.
-    if cfg!(target_os = "linux") {
-        assert_eq!(s.process(pid).unwrap().wait(), None);
-    } else {
+    if cfg!(target_os = "windows") {
         // On windows we can get the exit status as long as we have a handle.
-        // On mac and freebsd, no clue why.
         let exit_status = s.process(pid).unwrap().wait();
         assert!(exit_status.is_some());
+    } else {
+        // Now that the process has been reaped, we check that waiting for it will return `None` (can't waitpid twice).
+        assert_eq!(s.process(pid).unwrap().wait(), None);
     }
 }
 
@@ -1222,23 +1230,217 @@ fn test_cpu_processes_usage() {
     if cfg!(feature = "apple-sandbox") {
         return;
     }
-    if std::env::var("FREEBSD_CI").is_ok() {
-        // FIXME: once I'm able to run a virtual freebsd machine, need to check if this test
-        // is working.
-        return;
-    }
-    if std::env::var("NETBSD_CI").is_ok() {
-        // FIXME
-        return;
-    }
 
     let Ok(mut sys) = System::new_all() else {
         return;
     };
 
-    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_c = stop.clone();
+    std::thread::spawn(move || while !stop_c.load(std::sync::atomic::Ordering::Relaxed) {});
+
+    std::thread::sleep(std::time::Duration::from_secs(2));
 
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
 
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+
     assert!(sys.processes().iter().any(|(_, p)| p.cpu_usage() > 0.));
+}
+
+#[cfg(all(
+    target_os = "macos",
+    not(feature = "apple-sandbox"),
+    not(feature = "unknown-ci")
+))]
+mod macos_process_cpu {
+    use std::io::{self, Read, Write};
+    use std::mem::MaybeUninit;
+    use std::os::fd::{AsFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+    use std::process::{Child, Command, Stdio};
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+    use sysinfo::{
+        MINIMUM_CPU_UPDATE_INTERVAL, Pid, ProcessRefreshKind, ProcessesToUpdate, System,
+    };
+
+    const CHILD_MODE: &str = "SYSINFO_TEST_CPU_WORKER";
+    const READY: u8 = b'R';
+    const RUN: u8 = b'G';
+    const DONE: u8 = b'D';
+
+    struct CpuChild {
+        child: Child,
+        channel: UnixStream,
+    }
+
+    impl Drop for CpuChild {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    impl CpuChild {
+        fn spawn() -> io::Result<Self> {
+            let (channel, worker) = UnixStream::pair()?;
+            channel.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let child = Command::new(std::env::current_exe()?)
+                .args(["--ignored", "--exact", "macos_process_cpu::cpu_worker"])
+                .env(CHILD_MODE, "1")
+                .stdin(Stdio::from(OwnedFd::from(worker)))
+                .stdout(Stdio::null())
+                .spawn()?;
+            let mut child = Self { child, channel };
+            expect_message(&mut child.channel, READY)?;
+            Ok(child)
+        }
+
+        fn pid(&self) -> Pid {
+            Pid::from_u32(self.child.id())
+        }
+
+        fn run_workload(&mut self) -> io::Result<()> {
+            self.channel.write_all(&[RUN])?;
+            expect_message(&mut self.channel, DONE)
+        }
+
+        fn stop(&self) -> io::Result<()> {
+            if unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGSTOP) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+
+            let mut status = MaybeUninit::<libc::siginfo_t>::uninit();
+            loop {
+                // Leave any exit status for Child::wait to reap.
+                let result = unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        self.child.id(),
+                        status.as_mut_ptr(),
+                        libc::WSTOPPED | libc::WEXITED | libc::WNOWAIT,
+                    )
+                };
+                if result == 0 {
+                    break;
+                }
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+            let status = unsafe { status.assume_init() };
+            assert_eq!(status.si_code, libc::CLD_STOPPED);
+            Ok(())
+        }
+    }
+
+    fn sample_cpu(sys: &mut System, pid: Pid) -> (u64, f32) {
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing().with_cpu(),
+        );
+        let process = sys.process(pid).expect("find the process");
+        (process.accumulated_cpu_time(), process.cpu_usage())
+    }
+
+    fn expect_message(channel: &mut UnixStream, expected: u8) -> io::Result<()> {
+        let mut message = [0];
+        channel.read_exact(&mut message)?;
+        assert_eq!(message, [expected]);
+        Ok(())
+    }
+
+    fn process_cpu_time() -> io::Result<Duration> {
+        let mut time = MaybeUninit::<libc::timespec>::uninit();
+        if unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, time.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let time = unsafe { time.assume_init() };
+        Ok(Duration::new(time.tv_sec as u64, time.tv_nsec as u32))
+    }
+
+    fn accrue_cpu_time() -> io::Result<()> {
+        let end = process_cpu_time()? + Duration::from_millis(5);
+        while process_cpu_time()? < end {
+            std::hint::spin_loop();
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "launched by the macOS process CPU integration tests"]
+    fn cpu_worker() -> io::Result<()> {
+        if std::env::var_os(CHILD_MODE).is_none() {
+            return Ok(());
+        }
+
+        // The parent places the duplex socket on stdin, outside the test harness's output capture.
+        let mut channel = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
+        accrue_cpu_time()?;
+        channel.write_all(&[READY])?;
+        expect_message(&mut channel, RUN)?;
+        accrue_cpu_time()?;
+        channel.write_all(&[DONE])?;
+        io::copy(&mut channel, &mut io::sink())?;
+        Ok(())
+    }
+
+    fn assert_cpu_usage_clears_after_stop(
+        before_idle_sample: impl FnOnce(&mut System, Pid),
+    ) -> io::Result<()> {
+        let mut sys = System::new().expect("initialise sysinfo");
+        let mut child = CpuChild::spawn()?;
+        let pid = child.pid();
+        let (initial_time, _) = sample_cpu(&mut sys, pid);
+        assert!(initial_time > 0, "the child must have a CPU-time baseline");
+
+        let next_sample = Instant::now() + MINIMUM_CPU_UPDATE_INTERVAL;
+        child.run_workload()?;
+        child.stop()?;
+        sleep(next_sample.saturating_duration_since(Instant::now()));
+
+        let (stopped_time, last_usage) = sample_cpu(&mut sys, pid);
+        assert!(
+            stopped_time > initial_time,
+            "the child finished work without advancing its CPU counter"
+        );
+        assert!(
+            last_usage > 0.,
+            "the last busy sample reported {last_usage}% CPU"
+        );
+
+        sleep(MINIMUM_CPU_UPDATE_INTERVAL);
+        before_idle_sample(&mut sys, pid);
+        assert_eq!(sample_cpu(&mut sys, pid), (stopped_time, 0.));
+        Ok(())
+    }
+
+    #[test]
+    fn test_process_cpu_usage_drops_to_zero_after_stop() -> io::Result<()> {
+        assert_cpu_usage_clears_after_stop(|_, _| {})
+    }
+
+    #[test]
+    fn test_process_cpu_usage_drops_to_zero_after_memory_refresh() -> io::Result<()> {
+        assert_cpu_usage_clears_after_stop(|sys, pid| {
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[pid]),
+                true,
+                ProcessRefreshKind::nothing().with_memory(),
+            );
+        })
+    }
+
+    #[test]
+    fn test_process_cpu_usage_drops_to_zero_after_refreshing_another_pid() -> io::Result<()> {
+        assert_cpu_usage_clears_after_stop(|sys, _| {
+            sample_cpu(
+                sys,
+                sysinfo::get_current_pid().expect("find the test process PID"),
+            );
+        })
+    }
 }

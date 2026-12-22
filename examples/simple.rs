@@ -161,7 +161,7 @@ fn interpret_input(
         "gpus" => match gpus {
             Ok(gpus) => {
                 gpus.refresh(true);
-                for gpu in gpus.list() {
+                for gpu in &*gpus {
                     println!(
                         "GPU (PCI: {}): Vendor: {}",
                         gpu.pci(),
@@ -394,7 +394,7 @@ fn interpret_input(
         },
         "groups" => match Groups::new_with_refreshed_list() {
             Ok(groups) => {
-                for group in groups.list() {
+                for group in &groups {
                     println!("{group:?}");
                 }
             }

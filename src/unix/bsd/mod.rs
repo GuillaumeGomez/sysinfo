@@ -24,6 +24,7 @@ cfg_select! {
         pub mod system_common;
 
         pub use self::system_common::*;
+        pub use crate::sys::system::MINIMUM_CPU_UPDATE_INTERVAL;
     }
     _ => {}
 }
@@ -47,6 +48,3 @@ mod netbsd;
 mod network_common;
 #[cfg(any())]
 mod system_common;
-
-#[doc = include_str!("../../../md_doc/is_supported.md")]
-pub const IS_SUPPORTED_SYSTEM: bool = true;

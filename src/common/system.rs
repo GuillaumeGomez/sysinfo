@@ -299,9 +299,6 @@ impl System {
     /// removed. So if you refresh pids 1, 2 and 3. If 2 and 7 are dead, only 2 will be removed
     /// since 7 is not part of the update.
     ///
-    /// ⚠️ On Linux, `sysinfo` keeps the `stat` files open by default. You can change this behaviour
-    /// by using [`set_open_files_limit`][crate::set_open_files_limit].
-    ///
     /// ⚠️ On Linux, if you dont need the tasks of each process, you can use
     /// `refresh_processes_specifics` with `ProcessRefreshKind::everything().without_tasks()`.
     /// Refreshing all processes and their tasks can be quite expensive. For more information
@@ -341,9 +338,6 @@ impl System {
     /// removed. So if you refresh pids 1, 2 and 3. If 2 and 7 are dead, only 2 will be removed
     /// since 7 is not part of the update.
     ///
-    /// ⚠️ On Linux, `sysinfo` keeps the `stat` files open by default. You can change this behaviour
-    /// by using [`set_open_files_limit`][crate::set_open_files_limit].
-    ///
     /// ```no_run
     /// use sysinfo::{ProcessesToUpdate, ProcessRefreshKind, System};
     ///
@@ -361,6 +355,17 @@ impl System {
         remove_dead_processes: bool,
         refresh_kind: ProcessRefreshKind,
     ) -> usize {
+        // FIXME: Replace the slice with a `&HashSet<Pid>`.
+        let mut data;
+        let processes_to_update = match processes_to_update {
+            ProcessesToUpdate::All => ProcessesToUpdate::All,
+            ProcessesToUpdate::Some(pids) => {
+                data = pids.to_vec();
+                data.sort_unstable();
+                data.dedup();
+                ProcessesToUpdate::Some(data.as_slice())
+            }
+        };
         let nb_updated = self
             .inner
             .refresh_processes_specifics(processes_to_update, refresh_kind);
@@ -2309,8 +2314,6 @@ impl Process {
     ///
     /// **Important**: this information is computed every time this function is called.
     ///
-    /// ⚠️ Not implemented on NetBSD.
-    ///
     /// ```no_run
     /// use sysinfo::System;
     ///
@@ -3250,7 +3253,7 @@ mod test {
     #[test]
     fn check_system_info() {
         // We don't want to test on unsupported systems.
-        if IS_SUPPORTED_SYSTEM {
+        if System::new().is_ok() {
             assert!(
                 !System::name()
                     .expect("Failed to get system name")
@@ -3282,7 +3285,7 @@ mod test {
     #[test]
     fn check_host_name() {
         // We don't want to test on unsupported systems.
-        if IS_SUPPORTED_SYSTEM {
+        if System::new().is_ok() {
             assert!(System::host_name().is_ok());
         }
     }
@@ -3290,7 +3293,7 @@ mod test {
     #[test]
     fn check_refresh_process_return_value() {
         // We don't want to test on unsupported systems.
-        if IS_SUPPORTED_SYSTEM {
+        if System::new().is_ok() {
             let _pid = get_current_pid().expect("Failed to get current PID");
 
             #[cfg(not(feature = "apple-sandbox"))]
@@ -3316,7 +3319,7 @@ mod test {
 
         // This information isn't retrieved by default.
         assert!(s.cpus().is_empty());
-        if IS_SUPPORTED_SYSTEM {
+        if System::new().is_ok() {
             // The physical cores count is recomputed every time the function is called, so the
             // information must be relevant even with nothing initialized.
             let physical_cores_count =
@@ -3360,7 +3363,7 @@ mod test {
     #[test]
     #[allow(clippy::const_is_empty)]
     fn check_nb_supported_signals() {
-        if IS_SUPPORTED_SYSTEM {
+        if System::new().is_ok() {
             assert!(
                 !SUPPORTED_SIGNALS.is_empty(),
                 "SUPPORTED_SIGNALS shouldn't be empty on supported systems!"

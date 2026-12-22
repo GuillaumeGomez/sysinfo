@@ -16,9 +16,7 @@ It currently supports the following OSes (alphabetically sorted):
  * Raspberry Pi
  * Windows
 
-You can still use `sysinfo` on non-supported OSes, it'll simply do nothing and always return
-empty values. You can check in your program directly if an OS is supported by checking the
-[`IS_SUPPORTED_SYSTEM`] constant.
+You can still compile and use `sysinfo` on non-supported OSes, it'll simply do nothing.
 
 The minimum-supported version of `rustc` is **1.95**.
 
@@ -124,9 +122,9 @@ loop {
 }
 ```
 
-With the `multithread` feature (which is not enabled by default), `sysinfo`
-uses multiple threads.
-However, this can increase the memory usage on some platforms (macOS for example).
+The `multithread` feature (disabled by default) enables `sysinfo` to use more than
+one thread to query information. It gives a performance boost, however, this can increase
+the memory usage on some platforms (macOS for example).
 
 ### Good practice / Performance tips
 
@@ -139,16 +137,7 @@ time better to instantiate the `System` struct once and use this one instance th
 program. The reason is because a lot of information needs a previous measure to be computed
 (the CPU usage for example). Another example why it's much better: in case you want to list
 all running processes, `sysinfo` needs to allocate all memory for the `Process` struct list,
-which takes quite some time on the first run.
-
-If your program needs to use a lot of file descriptors, you'd better use:
-
-```rust,no_run
-sysinfo::set_open_files_limit(0);
-```
-
-as `sysinfo` keeps a number of file descriptors open to have better performance on some
-targets when refreshing processes.
+which takes extra time on the first run.
 
 ### Running on Raspberry Pi
 
@@ -158,7 +147,7 @@ executable to your Raspberry Pi.
 First install the arm toolchain, for example on Ubuntu:
 
 ```bash
-> sudo apt-get install gcc-multilib-arm-linux-gnueabihf
+> sudo apt-get install gcc-arm-linux-gnueabihf
 ```
 
 Then configure cargo to use the corresponding toolchain:

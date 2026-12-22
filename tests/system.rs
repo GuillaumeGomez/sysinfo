@@ -56,18 +56,10 @@ fn test_get_process() {
     sys.refresh_processes(ProcessesToUpdate::All, false);
     let current_pid = match sysinfo::get_current_pid() {
         Ok(pid) => pid,
-        _ => {
-            if !sysinfo::IS_SUPPORTED_SYSTEM {
-                return;
-            }
-            panic!("get_current_pid should work!");
-        }
+        _ => panic!("get_current_pid should work!"),
     };
     if let Some(p) = sys.process(current_pid) {
         assert!(p.memory() > 0);
-    } else {
-        #[cfg(not(feature = "apple-sandbox"))]
-        assert!(!sysinfo::IS_SUPPORTED_SYSTEM);
     }
 }
 
@@ -96,10 +88,6 @@ fn check_if_send_and_sync() {
         p.foo(); // If this doesn't compile, it'll simply mean that the Process type
         // doesn't implement the Send trait.
         p.bar(); // If this doesn't compile, it'll simply mean that the Process type
-    // doesn't implement the Sync trait.
-    } else {
-        #[cfg(not(feature = "apple-sandbox"))]
-        assert!(!sysinfo::IS_SUPPORTED_SYSTEM);
     }
 }
 
@@ -112,8 +100,8 @@ fn check_hostname_has_no_nuls() {
 
 #[test]
 fn check_uptime() {
-    let uptime = System::uptime();
-    if sysinfo::IS_SUPPORTED_SYSTEM {
+    if System::new().is_ok() {
+        let uptime = System::uptime();
         std::thread::sleep(std::time::Duration::from_millis(1000));
         let new_uptime = System::uptime().unwrap();
         assert!(uptime.unwrap() < new_uptime);
@@ -122,7 +110,7 @@ fn check_uptime() {
 
 #[test]
 fn check_boot_time() {
-    if sysinfo::IS_SUPPORTED_SYSTEM {
+    if System::new().is_ok() {
         assert_ne!(System::boot_time().unwrap(), 0);
     }
 }
@@ -134,7 +122,7 @@ fn test_consecutive_cpu_usage_update() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
-    use sysinfo::{Pid, ProcessRefreshKind, System};
+    use sysinfo::{Pid, ProcessRefreshKind};
 
     if std::env::var("NETBSD_CI").is_ok() {
         // FIXME
@@ -190,13 +178,33 @@ fn test_consecutive_cpu_usage_update() {
             "using NO CPU: failed at iteration {it}",
         );
     }
-    stop.store(false, Ordering::Relaxed);
+    stop.store(true, Ordering::Relaxed);
 }
 
 #[test]
 fn test_refresh_memory() {
+    // CI might not have swap, to prevent this test to fail, we disable some checks in
+    // this case.
+    fn has_swap() -> bool {
+        if cfg!(target_os = "macos") {
+            // SWAP can be 0 on macOS.
+            return false;
+        } else if !cfg!(any(target_os = "linux", target_os = "android")) {
+            return true;
+        }
+        std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("SwapTotal:"))
+                    .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+            })
+            .is_some_and(|bytes| bytes != 0)
+    }
+
     // On linux, since it's the same file, memory information are always retrieved.
     let is_linux = cfg!(any(target_os = "linux", target_os = "android"));
+    let has_swap = has_swap();
     let Ok(mut s) = System::new() else { return };
     assert_eq!(s.total_memory(), 0);
     assert_eq!(s.free_memory(), 0);
@@ -205,7 +213,7 @@ fn test_refresh_memory() {
     assert_ne!(s.total_memory(), 0);
     assert_ne!(s.free_memory(), 0);
 
-    if is_linux {
+    if is_linux && has_swap {
         assert_ne!(s.total_swap(), 0);
         assert_ne!(s.free_swap(), 0);
     } else {
@@ -223,9 +231,8 @@ fn test_refresh_memory() {
     }
 
     s.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_swap());
-    // SWAP can be 0 on macOS so this test is disabled
-    #[cfg(not(target_os = "macos"))]
-    {
+
+    if has_swap {
         assert_ne!(s.total_swap(), 0);
         assert_ne!(s.free_swap(), 0);
     }
@@ -240,12 +247,27 @@ fn test_refresh_memory() {
 
     let mut s = System::new().unwrap();
     s.refresh_memory();
-    // SWAP can be 0 on macOS so this test is disabled
-    #[cfg(not(target_os = "macos"))]
-    {
+    if has_swap {
         assert_ne!(s.total_swap(), 0);
         assert_ne!(s.free_swap(), 0);
     }
     assert_ne!(s.total_memory(), 0);
     assert_ne!(s.free_memory(), 0);
+}
+
+#[test]
+#[cfg(feature = "multithread")]
+fn same_pid_multithreaded_refresh() {
+    use sysinfo::{ProcessRefreshKind, System, UpdateKind};
+
+    let Ok(mut system) = System::new() else {
+        return;
+    };
+    let pid = sysinfo::get_current_pid().expect("failed to get current pid");
+    let kind = ProcessRefreshKind::nothing()
+        .with_cmd(UpdateKind::Always)
+        .with_environ(UpdateKind::Always);
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), false, kind);
+    let pids = vec![pid; 20000];
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), false, kind);
 }

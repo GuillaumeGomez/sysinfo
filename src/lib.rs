@@ -38,9 +38,11 @@ cfg_select! {
     feature = "unknown-ci" => {
         // This is used in CI to check that the build for unknown targets is compiling fine.
         mod unknown;
+        #[allow(unused_imports)]
         use crate::unknown as sys;
 
         #[cfg(test)]
+    #[allow(dead_code)]
         pub(crate) const MIN_USERS: usize = 0;
     }
     any(
@@ -50,6 +52,7 @@ cfg_select! {
         target_os = "illumos") =>
     {
         mod unix;
+        #[allow(unused_imports)]
         use crate::unix::sys as sys;
 
         #[cfg(feature = "network")]
@@ -58,10 +61,12 @@ cfg_select! {
         use crate::unix::network_helper;
 
         #[cfg(test)]
+    #[allow(dead_code)]
         pub(crate) const MIN_USERS: usize = 1;
     }
     windows => {
         mod windows;
+        #[allow(unused_imports)]
         use crate::windows as sys;
 
         #[cfg(feature = "network")]
@@ -70,13 +75,16 @@ cfg_select! {
         use crate::windows::network_helper;
 
         #[cfg(test)]
+    #[allow(dead_code)]
         pub(crate) const MIN_USERS: usize = 1;
     }
     _ => {
         mod unknown;
+        #[allow(unused_imports)]
         use crate::unknown as sys;
 
         #[cfg(test)]
+    #[allow(dead_code)]
         pub(crate) const MIN_USERS: usize = 0;
     }
 }
@@ -124,7 +132,6 @@ pub(crate) use crate::sys::{GpuInner, GpusInner};
 pub(crate) use crate::sys::{NetworkDataInner, NetworksInner};
 
 pub use crate::errors::Error;
-pub use crate::sys::IS_SUPPORTED_SYSTEM;
 
 #[cfg(feature = "c-interface")]
 pub use crate::c_interface::*;
@@ -147,63 +154,6 @@ mod unix;
 mod unknown;
 #[cfg(any())]
 mod windows;
-
-/// This function is only used on Linux targets, when the `system` feature is enabled. In other
-/// cases, it does nothing and returns `false`.
-///
-/// On Linux, to improve performance, we keep a `/proc` file open for each process we index with
-/// a maximum number of files open equivalent to half of the system limit.
-///
-/// The problem is that some users might need all the available file descriptors so we need to
-/// allow them to change this limit.
-///
-/// Note that if you set a limit bigger than the system limit, the system limit will be set.
-///
-/// Returns `true` if the new value has been set.
-///
-#[cfg_attr(feature = "system", doc = "```no_run")]
-#[cfg_attr(not(feature = "system"), doc = "```ignore")]
-/// use sysinfo::{System, set_open_files_limit};
-///
-/// // We call the function before any call to the processes update.
-/// if !set_open_files_limit(10) {
-///     // It'll always return false on non-linux targets.
-///     eprintln!("failed to update the open files limit...");
-/// }
-/// if let Ok(s) = System::new_all() {
-///     // ...
-/// }
-/// ```
-pub fn set_open_files_limit(mut _new_limit: usize) -> bool {
-    cfg_select! {
-        all(feature = "system", not(feature = "unknown-ci"), any(target_os = "linux", target_os = "android")) =>
-        {
-            use crate::sys::system::remaining_files;
-            use std::sync::atomic::Ordering;
-
-            let max = sys::system::get_max_nb_fds();
-            if _new_limit > max {
-                _new_limit = max;
-            }
-
-            // If files are already open, to be sure that the number won't be bigger when those
-            // files are closed, we subtract the current number of opened files to the new
-            // limit.
-            if remaining_files().try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
-                let _new_limit = _new_limit as isize;
-                let diff = (max as isize).saturating_sub(remaining);
-                Some(_new_limit.saturating_sub(diff))
-            }).is_err() {
-                sysinfo_debug!("failed to update open files limit");
-            }
-
-            true
-        }
-        _ => {
-            false
-        }
-    }
-}
 
 #[cfg(doctest)]
 mod doctest {
@@ -278,20 +228,22 @@ use sysinfo::", stringify!($imports), r";
 
 #[cfg(test)]
 mod test {
+    #[allow(unused_imports)]
     use crate::*;
 
-    #[cfg(feature = "unknown-ci")]
+    #[cfg(all(feature = "unknown-ci", feature = "system"))]
     #[test]
     fn check_unknown_ci_feature() {
-        assert!(!IS_SUPPORTED_SYSTEM);
+        assert!(System::new().is_err());
     }
 
     // If this test doesn't compile, it means the current OS doesn't implement them correctly.
+    #[cfg(feature = "system")]
     #[test]
     fn check_macro_types() {
         fn check_is_supported(_: bool) {}
 
-        check_is_supported(IS_SUPPORTED_SYSTEM);
+        check_is_supported(System::new().is_ok());
     }
 
     // If this test doesn't compile, it means the current OS doesn't implement them correctly.
@@ -309,42 +261,38 @@ mod test {
     #[test]
     fn check_uid_gid() {
         let mut users = check_unsupported!(Users::new());
-        assert!(users.list().is_empty());
+        assert!(users.is_empty());
         users.refresh();
-        let user_list = users.list();
-        assert!(user_list.len() >= MIN_USERS);
+        assert!(users.len() >= MIN_USERS);
 
-        if IS_SUPPORTED_SYSTEM {
-            #[cfg(not(target_os = "windows"))]
-            {
-                let user = user_list
-                    .iter()
-                    .find(|u| u.name() == "root")
-                    .expect("no root user");
-                assert_eq!(**user.id(), 0);
-                assert_eq!(*user.group_id(), 0);
-                if let Some(user) = users.iter().find(|u| *u.group_id() > 0) {
-                    assert!(**user.id() > 0);
-                    assert!(*user.group_id() > 0);
-                }
-                assert!(user_list.iter().filter(|u| **u.id() > 0).count() > 0);
+        #[cfg(not(target_os = "windows"))]
+        {
+            let user = users
+                .iter()
+                .find(|u| u.name() == "root")
+                .expect("no root user");
+            assert_eq!(**user.id(), 0);
+            assert_eq!(*user.group_id(), 0);
+            if let Some(user) = users.iter().find(|u| *u.group_id() > 0) {
+                assert!(**user.id() > 0);
+                assert!(*user.group_id() > 0);
             }
+            assert!(users.iter().filter(|u| **u.id() > 0).count() > 0);
+        }
 
-            #[cfg(feature = "system")]
-            {
-                // And now check that our `get_user_by_id` method works.
-                if let Ok(s) =
-                    System::new_with_specifics(RefreshKind::nothing().with_processes(
-                        ProcessRefreshKind::nothing().with_user(UpdateKind::Always),
-                    ))
-                {
-                    assert!(
-                        s.processes()
-                            .values()
-                            .filter_map(|p| p.user_id())
-                            .any(|uid| users.get_user_by_id(uid).is_some())
-                    );
-                }
+        #[cfg(feature = "system")]
+        {
+            // And now check that our `get_user_by_id` method works.
+            if let Ok(s) = System::new_with_specifics(
+                RefreshKind::nothing()
+                    .with_processes(ProcessRefreshKind::nothing().with_user(UpdateKind::Always)),
+            ) {
+                assert!(
+                    s.processes()
+                        .values()
+                        .filter_map(|p| p.user_id())
+                        .any(|uid| users.get_user_by_id(uid).is_some())
+                );
             }
         }
     }
@@ -372,12 +320,13 @@ mod test {
         }
     }
 
+    #[cfg(feature = "system")]
     #[test]
     fn ensure_is_supported_is_set_correctly() {
         if MIN_USERS > 0 {
-            assert!(IS_SUPPORTED_SYSTEM);
+            assert!(System::new().is_ok());
         } else {
-            assert!(!IS_SUPPORTED_SYSTEM);
+            assert!(System::new().is_err());
         }
     }
 

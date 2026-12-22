@@ -45,10 +45,6 @@ cfg_select! {
         }
 
         impl DisksInner {
-            pub(crate) fn from_vec(disks: Vec<crate::Disk>) -> Self {
-                Self { disks }
-            }
-
             pub(crate) fn into_vec(self) -> Vec<crate::Disk> {
                 self.disks
             }

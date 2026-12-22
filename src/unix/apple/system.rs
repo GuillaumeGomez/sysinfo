@@ -1,6 +1,7 @@
 // Take a look at the license at the top of the repository in the LICENSE file.
 
 use crate::sys::cpu::*;
+use crate::sys::ffi;
 #[cfg(all(target_os = "macos", not(feature = "apple-sandbox")))]
 use crate::sys::process::*;
 use crate::sys::utils::{get_sys_value, get_sys_value_by_name};
@@ -84,7 +85,7 @@ pub(crate) struct SystemInner {
     page_size_b: u64,
     port: mach_port_t,
     #[cfg(all(target_os = "macos", not(feature = "apple-sandbox")))]
-    clock_info: Option<crate::sys::macos::system::SystemTimeInfo>,
+    process_timebase_to_ms: f64,
     cpus: CpusWrapper,
 }
 
@@ -132,8 +133,7 @@ fn get_now() -> u64 {
 impl SystemInner {
     pub(crate) fn new() -> Result<Self, Error> {
         unsafe {
-            #[allow(deprecated)]
-            let port = libc::mach_host_self();
+            let port = ffi::mach_host_self();
 
             Ok(Self {
                 process_list: HashMap::with_capacity(200),
@@ -146,7 +146,7 @@ impl SystemInner {
                 page_size_b: sysconf(_SC_PAGESIZE) as _,
                 port,
                 #[cfg(all(target_os = "macos", not(feature = "apple-sandbox")))]
-                clock_info: crate::sys::macos::system::SystemTimeInfo::new(port),
+                process_timebase_to_ms: crate::sys::macos::system::timebase_to_ms(),
                 cpus: CpusWrapper::new(),
             })
         }
@@ -274,13 +274,7 @@ impl SystemInner {
 
             let nb_updated = AtomicUsize::new(0);
             let now = get_now();
-            let port = self.port;
-            let time_interval = self.clock_info.as_mut().map(|c| c.get_time_interval(port));
-            let timebase_to_ms = self
-                .clock_info
-                .as_ref()
-                .map(|c| c.timebase_to_ms)
-                .unwrap_or_default();
+            let timebase_to_ms = self.process_timebase_to_ms;
             let entries: Vec<Process> = {
                 let wrap = &Wrap(UnsafeCell::new(&mut self.process_list));
 
@@ -293,16 +287,8 @@ impl SystemInner {
                             return None;
                         }
                         nb_updated.fetch_add(1, Ordering::Relaxed);
-                        update_process(
-                            wrap,
-                            pid,
-                            time_interval,
-                            now,
-                            refresh_kind,
-                            false,
-                            timebase_to_ms,
-                        )
-                        .unwrap_or_default()
+                        update_process(wrap, pid, now, refresh_kind, false, timebase_to_ms)
+                            .unwrap_or_default()
                     })
                     .collect()
             };
@@ -644,7 +630,7 @@ unsafe fn getrlimit() -> Option<libc::rlimit> {
 #[cfg(feature = "gpu")]
 #[cfg(all(target_os = "macos", not(feature = "apple-sandbox")))]
 mod gpu {
-    use crate::sys::utils::IOReleaser;
+    use crate::sys::utils::{IOReleaser, MAIN_PORT};
     use crate::{Pid, Process};
 
     use std::collections::HashMap;
@@ -654,8 +640,7 @@ mod gpu {
 
     use objc2_io_kit::{
         IOIteratorNext, IORegistryEntryCreateCFProperties, IORegistryEntryGetChildIterator,
-        IORegistryGetRootEntry, kIODeviceTreePlane, kIOMainPortDefault, kIOReturnSuccess,
-        kIOServicePlane,
+        IORegistryGetRootEntry, kIODeviceTreePlane, kIOReturnSuccess, kIOServicePlane,
     };
 
     struct Keys {
@@ -675,10 +660,16 @@ mod gpu {
     }
 
     pub fn get_processes_gpu_usage(processes: &mut HashMap<Pid, Process>) {
+        // A process can disappear from the IORegistry after it stops using the GPU.
+        // Clear the previous sample even if the registry walk fails or finds no clients.
+        for process in processes.values_mut() {
+            process.inner.gpu_usage = None;
+        }
+
         let mut result = HashMap::new();
 
         unsafe {
-            let root = IORegistryGetRootEntry(kIOMainPortDefault);
+            let root = IORegistryGetRootEntry(*MAIN_PORT);
 
             let Some(root) = IOReleaser::new(root) else {
                 sysinfo_debug!("processes GPU: IORegistryGetRootEntry failed");
@@ -800,5 +791,19 @@ mod gpu {
             let dict = dict.cast_unchecked::<CFString, CFType>();
             dict.get(key)?.downcast::<CFArray>().ok()
         }
+    }
+
+    #[test]
+    fn missing_gpu_client_does_not_keep_previous_usage() {
+        let pid = Pid::from_u32(u32::MAX);
+        let mut process = Process {
+            inner: crate::ProcessInner::new_empty(pid),
+        };
+        process.inner.gpu_usage = Some(17.0);
+
+        let mut processes = HashMap::from([(pid, process)]);
+        get_processes_gpu_usage(&mut processes);
+
+        assert_eq!(processes[&pid].gpu_usage(), None);
     }
 }

@@ -24,6 +24,7 @@ cfg_select! {
         pub(crate) use self::process::ProcessInner;
         pub(crate) use self::product::ProductInner;
         pub(crate) use self::system::SystemInner;
+        pub use self::system::MINIMUM_CPU_UPDATE_INTERVAL;
 
         #[path = "../bsd/system_common.rs"]
         mod system_common;
@@ -73,9 +74,6 @@ cfg_select! {
     }
     _ => {}
 }
-
-#[doc = include_str!("../../../md_doc/is_supported.md")]
-pub const IS_SUPPORTED_SYSTEM: bool = true;
 
 // Little trick to ensure `rustfmt` works on all files.
 #[cfg(any())]

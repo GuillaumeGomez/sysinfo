@@ -19,6 +19,7 @@ pub(crate) struct NetworkDataInner {
     pub(crate) mac_addr: MacAddr,
     pub(crate) ip_networks: Vec<IpNetwork>,
     pub(crate) mtu: u64,
+    pub(crate) link_speed: Option<u64>,
     pub(crate) operational_state: InterfaceOperationalState,
 }
 
@@ -81,6 +82,14 @@ impl NetworkDataInner {
 
     pub(crate) fn mtu(&self) -> u64 {
         self.mtu
+    }
+
+    pub(crate) fn transmit_link_speed(&self) -> Option<u64> {
+        self.link_speed
+    }
+
+    pub(crate) fn receive_link_speed(&self) -> Option<u64> {
+        self.link_speed
     }
 
     pub(crate) fn operational_state(&self) -> InterfaceOperationalState {

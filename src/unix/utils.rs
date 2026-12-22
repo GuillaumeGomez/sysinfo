@@ -54,15 +54,13 @@ pub(crate) fn wait_process(pid: crate::Pid) -> Option<std::process::ExitStatus> 
             while libc::kill(pid.0, 0) == 0 {
                 std::thread::sleep(duration);
             }
+            return None;
         }
         Some(std::process::ExitStatus::from_raw(status))
     }
 }
 
-#[cfg(all(
-    feature = "system",
-    any(target_os = "linux", target_os = "android", target_os = "netbsd"),
-))]
+#[cfg(all(feature = "system", target_os = "netbsd"))]
 #[allow(clippy::useless_conversion)]
 pub(crate) fn realpath<P: AsRef<std::path::Path>>(path: P) -> Option<std::path::PathBuf> {
     let path = path.as_ref();

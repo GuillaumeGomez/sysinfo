@@ -118,6 +118,10 @@ impl NetworksInner {
                 InterfaceOperationalState::Down
             };
             let counters = record.as_ref().map(read_counters).unwrap_or_default();
+            let link_speed = record
+                .as_ref()
+                .and_then(|record| record.integer("ifspeed"))
+                .filter(|&speed| speed != 0);
             let mtu = read_mtu(bytes);
             let mac_addr = read_mac_addr(bytes);
 
@@ -138,6 +142,7 @@ impl NetworksInner {
                     inner.ifi_oerrors = counters.errors_transmitted;
                     inner.operational_state = state;
                     inner.mtu = mtu;
+                    inner.link_speed = link_speed;
                     inner.mac_addr = mac_addr;
                     inner.updated = true;
                 }
@@ -160,6 +165,7 @@ impl NetworksInner {
                             mac_addr,
                             ip_networks: Vec::new(),
                             mtu,
+                            link_speed,
                             operational_state: state,
                         },
                     });

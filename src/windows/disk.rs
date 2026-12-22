@@ -8,21 +8,24 @@ use std::mem::size_of;
 use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
 
-use windows::Win32::Foundation::{CloseHandle, MAX_PATH};
+use windows::Win32::Foundation::MAX_PATH;
 use windows::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FindFirstVolumeW, FindNextVolumeW, FindVolumeClose,
-    GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandle, GetVolumeInformationW,
-    GetVolumePathNamesForVolumeNameW, OPEN_EXISTING,
+    BY_HANDLE_FILE_INFORMATION, BusType1394, BusTypeFileBackedVirtual, BusTypeMmc, BusTypeSd,
+    BusTypeUsb, FILE_ACCESS_RIGHTS, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetDiskFreeSpaceExW,
+    GetDriveTypeW, GetFileInformationByHandle, GetLogicalDriveStringsW, GetVolumeInformationW,
+    GetVolumePathNamesForVolumeNameW,
 };
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
     DEVICE_SEEK_PENALTY_DESCRIPTOR, DISK_PERFORMANCE, IOCTL_DISK_PERFORMANCE,
-    IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_PROPERTY_QUERY,
-    StorageDeviceSeekPenaltyProperty,
+    IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR,
+    STORAGE_PROPERTY_QUERY, StorageDeviceProperty, StorageDeviceSeekPenaltyProperty,
 };
 use windows::Win32::System::SystemServices::FILE_READ_ONLY_VOLUME;
-use windows::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE};
+use windows::Win32::System::WindowsProgramming::{
+    DRIVE_CDROM, DRIVE_FIXED, DRIVE_REMOTE, DRIVE_REMOVABLE,
+};
 use windows::core::{Error, HRESULT, PCWSTR};
 
 /// Creates a copy of the first zero-terminated wide string in `buf`.
@@ -122,6 +125,50 @@ pub(crate) unsafe fn get_volume_path_names_for_volume_name(
     path_names
 }
 
+fn get_logical_drive_strings() -> Vec<Vec<u16>> {
+    unsafe {
+        let required = GetLogicalDriveStringsW(None);
+
+        if required == 0 {
+            sysinfo_debug!(
+                "GetLogicalDriveStringsW failed: {:?}",
+                windows::core::Error::from_thread().code()
+            );
+            return Vec::new();
+        }
+
+        //  `GetLogicalDriveStringsW`'s return value does not include '\0'
+        let mut buffer = vec![0u16; required as usize + 1];
+
+        for _ in 0..3 {
+            let len = GetLogicalDriveStringsW(Some(&mut buffer));
+
+            if len == 0 {
+                sysinfo_debug!(
+                    "GetLogicalDriveStringsW failed: {:?}",
+                    windows::core::Error::from_thread().code()
+                );
+                return Vec::new();
+            }
+
+            if len as usize <= buffer.len() {
+                // `GetLogicalDriveStringsW` returns a multi-string.
+                // '\0' terminates a string; an additional '\0' terminates the list.
+                return buffer[..(len as usize)]
+                    .split_inclusive(|w| *w == 0)
+                    .filter(|s| s.len() > 1) // If len <= 1, it means it only contains `\0`
+                    .map(|s| s.to_vec())
+                    .collect();
+            }
+
+            buffer.resize(len as usize + 1, 0);
+        }
+
+        sysinfo_debug!("GetLogicalDriveStringsW failed after 3 retries");
+        Vec::new()
+    }
+}
+
 pub(crate) struct DiskInner {
     type_: DiskKind,
     name: OsString,
@@ -203,11 +250,14 @@ impl DiskInner {
     }
 
     pub(crate) fn refresh_specifics(&mut self, refreshes: DiskRefreshKind) -> bool {
-        if refreshes.kind() || refreshes.io_usage() {
+        if self.type_ != DiskKind::Network && (refreshes.kind() || refreshes.io_usage()) {
             unsafe {
-                if let Some(handle) =
-                    HandleWrapper::new_from_file(&self.device_path, Default::default())
-                {
+                if let Some(handle) = HandleWrapper::new_from_file(
+                    &self.device_path,
+                    Default::default(),
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    Default::default(),
+                ) {
                     if refreshes.kind() && self.type_ == DiskKind::Unknown(-1) {
                         self.type_ = get_disk_kind(&handle);
                     }
@@ -257,14 +307,6 @@ impl DisksInner {
         })
     }
 
-    pub(crate) fn from_vec(disks: Vec<Disk>) -> Self {
-        Self { disks }
-    }
-
-    pub(crate) fn into_vec(self) -> Vec<Disk> {
-        self.disks
-    }
-
     pub(crate) fn refresh_specifics(
         &mut self,
         remove_not_listed_disks: bool,
@@ -281,6 +323,10 @@ impl DisksInner {
 
     pub(crate) fn list_mut(&mut self) -> &mut [Disk] {
         &mut self.disks
+    }
+
+    pub(crate) fn into_vec(self) -> Vec<Disk> {
+        self.disks
     }
 }
 
@@ -309,110 +355,9 @@ pub(crate) unsafe fn get_list(
     remove_not_listed_disks: bool,
     refreshes: DiskRefreshKind,
 ) {
-    for volume_name in get_volume_guid_paths() {
-        let mount_paths = unsafe { get_volume_path_names_for_volume_name(&volume_name[..]) };
-        if mount_paths.is_empty() {
-            continue;
-        }
-
-        let raw_volume_name = PCWSTR::from_raw(volume_name.as_ptr());
-        let drive_type = unsafe { GetDriveTypeW(raw_volume_name) };
-
-        if drive_type != DRIVE_FIXED && drive_type != DRIVE_REMOVABLE {
-            continue;
-        }
-
-        let is_removable = drive_type == DRIVE_REMOVABLE;
-
-        let mut name = [0u16; MAX_PATH as usize + 1];
-        let mut file_system = [0u16; 32];
-        let mut flags = 0;
-        let volume_info_res = unsafe {
-            GetVolumeInformationW(
-                raw_volume_name,
-                Some(&mut name),
-                None,
-                None,
-                Some(&mut flags),
-                Some(&mut file_system),
-            )
-        }
-        .is_ok();
-        if !volume_info_res {
-            sysinfo_debug!(
-                "Error: GetVolumeInformationW = {:?}",
-                Error::from_thread().code()
-            );
-            continue;
-        }
-        let is_read_only = (flags & FILE_READ_ONLY_VOLUME) != 0;
-
-        // The device path is the volume name without the trailing backslash.
-        let device_path = volume_name[..(volume_name.len() - 2)]
-            .iter()
-            .copied()
-            .chain([0])
-            .collect::<Vec<_>>();
-
-        let name = os_string_from_zero_terminated(&name);
-        let file_system = os_string_from_zero_terminated(&file_system);
-        for mount_path in mount_paths {
-            if let Some(disk) = disks
-                .iter_mut()
-                .find(|d| d.inner.mount_point == mount_path && d.inner.file_system == file_system)
-            {
-                disk.refresh_specifics(refreshes);
-                disk.inner.updated = true;
-                continue;
-            }
-
-            //  FIXME: replace with `std::os::windows::fs::MetadataExt::volume_serial_number` when stable
-            //  https://github.com/rust-lang/rust/issues/63010
-            let volume_serial_number = unsafe {
-                if let Ok(handle) = CreateFileW(
-                    PCWSTR(mount_path.as_ptr()),
-                    0,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                    None,
-                    OPEN_EXISTING,
-                    FILE_FLAG_BACKUP_SEMANTICS,
-                    None,
-                ) {
-                    let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
-                    let volume_serial_number =
-                        if GetFileInformationByHandle(handle, &mut info).is_ok() {
-                            Some(info.dwVolumeSerialNumber)
-                        } else {
-                            None
-                        };
-                    let _ = CloseHandle(handle);
-                    volume_serial_number
-                } else {
-                    None
-                }
-            };
-
-            let mut disk = DiskInner {
-                type_: DiskKind::Unknown(-1),
-                name: name.clone(),
-                volume_serial_number,
-                file_system: file_system.clone(),
-                s_mount_point: OsString::from_wide(&mount_path[..mount_path.len() - 1]),
-                mount_point: mount_path,
-                total_space: 0,
-                available_space: 0,
-                is_removable,
-                is_read_only,
-                device_path: device_path.clone(),
-                old_read_bytes: 0,
-                old_written_bytes: 0,
-                read_bytes: 0,
-                written_bytes: 0,
-                updated: true,
-            };
-            disk.refresh_specifics(refreshes);
-            disks.push(Disk { inner: disk });
-        }
+    get_local_volumes(disks, refreshes);
+    if refreshes.network() {
+        get_remote_volumes(disks, refreshes);
     }
 
     if remove_not_listed_disks {
@@ -430,27 +375,234 @@ pub(crate) unsafe fn get_list(
     }
 }
 
+fn get_local_volumes(disks: &mut Vec<Disk>, refreshes: DiskRefreshKind) {
+    for volume_name in get_volume_guid_paths() {
+        let mount_paths = unsafe { get_volume_path_names_for_volume_name(&volume_name[..]) };
+        if mount_paths.is_empty() {
+            continue;
+        }
+
+        let raw_volume_name = PCWSTR::from_raw(volume_name.as_ptr());
+        let drive_type = unsafe { GetDriveTypeW(raw_volume_name) };
+
+        if !matches!(drive_type, DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_CDROM) {
+            continue;
+        }
+
+        let is_removable = matches!(drive_type, DRIVE_REMOVABLE | DRIVE_CDROM);
+
+        let Some((name, file_system, is_read_only)) = get_volume_information(raw_volume_name)
+        else {
+            continue;
+        };
+
+        // The device path is the volume name without the trailing backslash.
+        let device_path = volume_name[..volume_name.len().saturating_sub(2)]
+            .iter()
+            .copied()
+            .chain([0])
+            .collect::<Vec<_>>();
+
+        for mount_path in mount_paths {
+            if let Some(disk) = disks
+                .iter_mut()
+                .find(|d| d.inner.mount_point == mount_path && d.inner.file_system == file_system)
+            {
+                disk.refresh_specifics(refreshes);
+                disk.inner.updated = true;
+                continue;
+            }
+
+            //  FIXME: replace with `std::os::windows::fs::MetadataExt::volume_serial_number` when stable
+            //  https://github.com/rust-lang/rust/issues/63010
+            let volume_serial_number = unsafe { get_volume_serial_number(&mount_path) };
+
+            let s_mount_point =
+                OsString::from_wide(&mount_path[..mount_path.len().saturating_sub(1)]);
+
+            disks
+                .push_mut(new_disk(
+                    DiskKind::Unknown(-1),
+                    name.clone(),
+                    volume_serial_number,
+                    file_system.clone(),
+                    mount_path,
+                    s_mount_point,
+                    is_removable,
+                    is_read_only,
+                    device_path.clone(),
+                ))
+                .refresh_specifics(refreshes);
+        }
+    }
+}
+
+fn get_remote_volumes(disks: &mut Vec<Disk>, refreshes: DiskRefreshKind) {
+    for mount_path in get_logical_drive_strings() {
+        let raw_mount_path = PCWSTR::from_raw(mount_path.as_ptr());
+        let drive_type = unsafe { GetDriveTypeW(raw_mount_path) };
+
+        if drive_type != DRIVE_REMOTE {
+            continue;
+        }
+
+        let Some((name, file_system, is_read_only)) = get_volume_information(raw_mount_path) else {
+            continue;
+        };
+
+        // The `device_path` that `CreateFileW` expects is `\\.\${local_path}` without trailing backslash.
+        let device_path = r"\\.\"
+            .encode_utf16()
+            .chain(
+                mount_path[..mount_path.len().saturating_sub(2)]
+                    .iter()
+                    .copied(),
+            )
+            .chain([0])
+            .collect::<Vec<_>>();
+
+        if let Some(disk) = disks
+            .iter_mut()
+            .find(|d| d.inner.mount_point == mount_path && d.inner.file_system == file_system)
+        {
+            disk.refresh_specifics(refreshes);
+            disk.inner.updated = true;
+            continue;
+        }
+
+        //  FIXME: replace with `std::os::windows::fs::MetadataExt::volume_serial_number` when stable
+        //  https://github.com/rust-lang/rust/issues/63010
+        let volume_serial_number = unsafe { get_volume_serial_number(&mount_path) };
+
+        let s_mount_point = OsString::from_wide(&mount_path[..mount_path.len().saturating_sub(1)]);
+
+        disks
+            .push_mut(new_disk(
+                DiskKind::Network,
+                name,
+                volume_serial_number,
+                file_system,
+                mount_path,
+                s_mount_point,
+                true,
+                is_read_only,
+                device_path,
+            ))
+            .refresh_specifics(refreshes);
+    }
+}
+
+// Returns (name, file_system, is_read_only)
+fn get_volume_information(volume: PCWSTR) -> Option<(OsString, OsString, bool)> {
+    let mut name = [0u16; MAX_PATH as usize + 1];
+    let mut file_system = [0u16; 32];
+    let mut flags = 0;
+    let volume_info_res = unsafe {
+        GetVolumeInformationW(
+            volume,
+            Some(&mut name),
+            None,
+            None,
+            Some(&mut flags),
+            Some(&mut file_system),
+        )
+    }
+    .is_ok();
+
+    if volume_info_res {
+        let name = os_string_from_zero_terminated(&name);
+        let file_system = os_string_from_zero_terminated(&file_system);
+        let is_read_only = (flags & FILE_READ_ONLY_VOLUME) != 0;
+
+        Some((name, file_system, is_read_only))
+    } else {
+        sysinfo_debug!(
+            "Error: GetVolumeInformationW = {:?}",
+            windows::core::Error::from_thread().code()
+        );
+        None
+    }
+}
+
+/// # Safety
+/// `path` must be a NULL-terminated wide string.
+unsafe fn get_volume_serial_number(path: &[u16]) -> Option<u32> {
+    unsafe {
+        if let Some(handle) = HandleWrapper::new_from_file(
+            path,
+            FILE_ACCESS_RIGHTS(0),
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_FLAG_BACKUP_SEMANTICS,
+        ) {
+            let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+
+            if GetFileInformationByHandle(handle.0, info.as_mut_ptr()).is_ok() {
+                Some(info.assume_init().dwVolumeSerialNumber)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    }
+}
+
 fn os_string_from_zero_terminated(name: &[u16]) -> OsString {
     let len = name.iter().position(|&x| x == 0).unwrap_or(name.len());
     OsString::from_wide(&name[..len])
 }
 
 unsafe fn get_disk_kind(handle: &HandleWrapper) -> DiskKind {
-    let spq_trim = STORAGE_PROPERTY_QUERY {
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    let mut device_descriptor: STORAGE_DEVICE_DESCRIPTOR = unsafe { std::mem::zeroed() };
+    let mut dw_size = 0;
+
+    let ret = unsafe {
+        DeviceIoControl(
+            handle.0,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some(&query as *const STORAGE_PROPERTY_QUERY as *const _),
+            size_of::<STORAGE_PROPERTY_QUERY>() as _,
+            Some(&mut device_descriptor as *mut STORAGE_DEVICE_DESCRIPTOR as *mut _),
+            size_of::<STORAGE_DEVICE_DESCRIPTOR>() as _,
+            Some(&mut dw_size),
+            None,
+        )
+        .is_ok()
+    };
+
+    if ret {
+        #[allow(non_upper_case_globals)]
+        match device_descriptor.BusType {
+            BusTypeFileBackedVirtual => {
+                return DiskKind::DiskImage;
+            }
+            BusType1394 | BusTypeMmc | BusTypeSd | BusTypeUsb => {
+                return DiskKind::External;
+            }
+            _ => {}
+        }
+    }
+
+    let query = STORAGE_PROPERTY_QUERY {
         PropertyId: StorageDeviceSeekPenaltyProperty,
         QueryType: PropertyStandardQuery,
         AdditionalParameters: [0],
     };
-    let mut result: DEVICE_SEEK_PENALTY_DESCRIPTOR = unsafe { std::mem::zeroed() };
-
+    let mut seek_penalty_descriptor: DEVICE_SEEK_PENALTY_DESCRIPTOR = unsafe { std::mem::zeroed() };
     let mut dw_size = 0;
-    let device_io_control = unsafe {
+
+    let ret = unsafe {
         DeviceIoControl(
             handle.0,
             IOCTL_STORAGE_QUERY_PROPERTY,
-            Some(&spq_trim as *const STORAGE_PROPERTY_QUERY as *const _),
+            Some(&query as *const STORAGE_PROPERTY_QUERY as *const _),
             size_of::<STORAGE_PROPERTY_QUERY>() as _,
-            Some(&mut result as *mut DEVICE_SEEK_PENALTY_DESCRIPTOR as *mut _),
+            Some(&mut seek_penalty_descriptor as *mut DEVICE_SEEK_PENALTY_DESCRIPTOR as *mut _),
             size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as _,
             Some(&mut dw_size),
             None,
@@ -458,11 +610,17 @@ unsafe fn get_disk_kind(handle: &HandleWrapper) -> DiskKind {
         .is_ok()
     };
 
-    if !device_io_control || dw_size != size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32 {
-        DiskKind::Unknown(-1)
+    if ret && dw_size == size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32 {
+        // BOOLEAN is bool in windows 0.62 and u8 in 0.101.
+        #[allow(clippy::unnecessary_cast)]
+        let incurs_seek_penalty = seek_penalty_descriptor.IncursSeekPenalty as u8;
+        if incurs_seek_penalty != 0 {
+            DiskKind::HDD
+        } else {
+            DiskKind::SSD
+        }
     } else {
-        let is_hdd = result.IncursSeekPenalty;
-        if is_hdd { DiskKind::HDD } else { DiskKind::SSD }
+        DiskKind::Unknown(-1)
     }
 }
 
@@ -498,4 +656,38 @@ fn get_disk_io(handle: HandleWrapper) -> Option<(u64, u64)> {
         disk_perf.BytesRead.try_into().ok()?,
         disk_perf.BytesWritten.try_into().ok()?,
     ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn new_disk(
+    type_: DiskKind,
+    name: OsString,
+    volume_serial_number: Option<u32>,
+    file_system: OsString,
+    mount_point: Vec<u16>,
+    s_mount_point: OsString,
+    is_removable: bool,
+    is_read_only: bool,
+    device_path: Vec<u16>,
+) -> Disk {
+    Disk {
+        inner: DiskInner {
+            type_,
+            name,
+            volume_serial_number,
+            file_system,
+            mount_point,
+            s_mount_point,
+            total_space: 0,
+            available_space: 0,
+            is_removable,
+            is_read_only,
+            device_path,
+            old_written_bytes: 0,
+            old_read_bytes: 0,
+            written_bytes: 0,
+            read_bytes: 0,
+            updated: true,
+        },
+    }
 }

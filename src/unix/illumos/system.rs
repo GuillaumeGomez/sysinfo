@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::mem::MaybeUninit;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{
     Cpu, CpuRefreshKind, Error, LoadAvg, MemoryRefreshKind, Pid, Process, ProcessRefreshKind,
@@ -18,6 +18,9 @@ use super::process::{ProcessInfo, new_process, update_process};
 const UNIX_MODULE: &CStr = c"unix";
 const SYSTEM_MISC: &CStr = c"system_misc";
 const CPU_INFO_MODULE: &CStr = c"cpu_info";
+
+#[doc = include_str!("../../../md_doc/minimum_cpu_update_interval.md")]
+pub const MINIMUM_CPU_UPDATE_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(crate) struct SystemInner {
     process_list: HashMap<Pid, Process>,

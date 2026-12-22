@@ -9,13 +9,13 @@ use std::fmt;
 ///
 /// It is returned by [`Gpus`][crate::Gpus].
 ///
-/// It is currently supported on Linux, macOS, Windows, and illumos.
+/// It is currently supported on Linux, Windows, macOS and illumos.
 ///
 /// ```no_run
 /// use sysinfo::Gpus;
 ///
 /// if let Ok(gpus) = Gpus::new_with_refreshed_list() {
-///     for gpu in gpus.list() {
+///     for gpu in &gpus {
 ///         println!("{gpu:?}");
 ///     }
 /// }
@@ -34,7 +34,7 @@ impl Gpus {
     ///
     /// if let Ok(mut gpus) = Gpus::new() {
     ///     gpus.refresh(true);
-    ///     for gpu in gpus.list() {
+    ///     for gpu in &gpus {
     ///         println!("{gpu:?}");
     ///     }
     /// }
@@ -51,7 +51,7 @@ impl Gpus {
     /// use sysinfo::Gpus;
     ///
     /// if let Ok(gpus) = Gpus::new_with_refreshed_list() {
-    ///     for gpu in gpus.list() {
+    ///     for gpu in &gpus {
     ///         println!("{gpu:?}");
     ///     }
     /// }
@@ -60,21 +60,6 @@ impl Gpus {
         let mut gpus = Self::new()?;
         gpus.refresh(false);
         Ok(gpus)
-    }
-
-    /// Returns the list of GPUs.
-    ///
-    /// ```no_run
-    /// use sysinfo::Gpus;
-    ///
-    /// if let Ok(gpus) = Gpus::new_with_refreshed_list() {
-    ///     for gpu in gpus.list() {
-    ///         println!("{gpu:?}");
-    ///     }
-    /// }
-    /// ```
-    pub fn list(&self) -> &[Gpu] {
-        &self.inner.gpus
     }
 
     /// Refreshes the list of GPUs.
@@ -109,7 +94,7 @@ impl std::ops::Deref for Gpus {
     type Target = [Gpu];
 
     fn deref(&self) -> &Self::Target {
-        self.list()
+        &self.inner.gpus
     }
 }
 
@@ -118,7 +103,14 @@ impl<'a> IntoIterator for &'a Gpus {
     type IntoIter = std::slice::Iter<'a, Gpu>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.list().iter()
+        self.inner.gpus.iter()
+    }
+}
+
+impl From<Gpus> for Vec<Gpu> {
+    fn from(mut gpus: Gpus) -> Self {
+        // Needed because on Windows, `Gpus` implements the `Drop` trait.
+        std::mem::take(&mut gpus.inner.gpus)
     }
 }
 
@@ -166,7 +158,7 @@ impl core::str::FromStr for PCI {
             let Some(value) = iter.next() else {
                 return Err(missing_msg);
             };
-            value.parse::<u32>().map_err(|_| invalid_msg)
+            u32::from_str_radix(value, 16).map_err(|_| invalid_msg)
         }
 
         let mut iter = s.split(':');
@@ -185,6 +177,19 @@ impl core::str::FromStr for PCI {
             return Err("unexpected `:` after function");
         };
 
+        //  if not the fake address used for M series GPUs
+        if s != "ffffffff:ff:ff.255" {
+            if bus > 0xff {
+                return Err("invalid bus");
+            }
+            if device > 0x1f {
+                return Err("invalid device");
+            }
+            if function > 0x07 {
+                return Err("invalid function");
+            }
+        }
+
         Ok(Self {
             domain,
             bus,
@@ -202,7 +207,7 @@ impl core::str::FromStr for PCI {
 /// use sysinfo::Gpus;
 ///
 /// if let Ok(gpus) = Gpus::new_with_refreshed_list() {
-///     for gpu in gpus.list() {
+///     for gpu in &gpus {
 ///         println!("{gpu:?}");
 ///     }
 /// }
@@ -233,6 +238,8 @@ impl Ord for Gpu {
 
 impl Gpu {
     /// Returns the PCI of this GPU. Can be used as ID as it's unique to this GPU.
+    ///
+    /// Returns an invalid PCI Address, `ffffffff:ff:ff.255`, for Apple M Series GPUs.
     pub fn pci(&self) -> &PCI {
         self.inner.pci()
     }

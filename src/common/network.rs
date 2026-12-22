@@ -72,21 +72,6 @@ impl Networks {
         Ok(networks)
     }
 
-    /// Returns the network interfaces map.
-    ///
-    /// ```no_run
-    /// use sysinfo::Networks;
-    ///
-    /// if let Ok(networks) = Networks::new_with_refreshed_list() {
-    ///     for network in networks.list() {
-    ///         println!("{network:?}");
-    ///     }
-    /// }
-    /// ```
-    pub fn list(&self) -> &HashMap<OsString, NetworkData> {
-        self.inner.list()
-    }
-
     /// Refreshes the network interfaces.
     ///
     /// ```no_run
@@ -108,7 +93,7 @@ impl std::ops::Deref for Networks {
     type Target = HashMap<OsString, NetworkData>;
 
     fn deref(&self) -> &Self::Target {
-        self.list()
+        self.inner.list()
     }
 }
 
@@ -425,6 +410,54 @@ impl NetworkData {
         self.inner.mtu()
     }
 
+    /// Returns the transmit link speed of the interface in bits per second.
+    ///
+    /// For Ethernet interfaces, this is the negotiated link speed.
+    ///
+    /// For Wi-Fi interfaces, this is the link speed reported by the OS.
+    ///
+    /// Returns the same value as [Self::receive_link_speed] on Unix systems.
+    ///
+    /// Returns `None` when the link speed is not available.
+    /// For example, when the interface is down or when the driver does not provide a link speed.
+    ///
+    /// ```no_run
+    /// use sysinfo::Networks;
+    ///
+    /// if let Ok(mut networks) = Networks::new_with_refreshed_list() {
+    ///     for (interface_name, network) in &networks {
+    ///         println!("transmit link speed: {:?}", network.transmit_link_speed());
+    ///     }
+    /// }
+    /// ```
+    pub fn transmit_link_speed(&self) -> Option<u64> {
+        self.inner.transmit_link_speed()
+    }
+
+    /// Returns the receive link speed of the interface in bits per second.
+    ///
+    /// For Ethernet interfaces, this is the negotiated link speed.
+    ///
+    /// For Wi-Fi interfaces, this is the link speed reported by the OS.
+    ///
+    /// Returns the same value as [Self::transmit_link_speed] on Unix systems.
+    ///
+    /// Returns `None` when the link speed is not available.
+    /// For example, when the interface is down or when the driver does not provide a link speed.
+    ///
+    /// ```no_run
+    /// use sysinfo::Networks;
+    ///
+    /// if let Ok(mut networks) = Networks::new_with_refreshed_list() {
+    ///     for (interface_name, network) in &networks {
+    ///         println!("receive link speed: {:?}", network.receive_link_speed());
+    ///     }
+    /// }
+    /// ```
+    pub fn receive_link_speed(&self) -> Option<u64> {
+        self.inner.receive_link_speed()
+    }
+
     /// Returns the operational state of the interface.
     ///
     /// The operational state indicates whether the interface is able to pass packets or not.
@@ -448,7 +481,6 @@ impl NetworkData {
 ///
 /// It is returned by [`NetworkData::mac_address`][crate::NetworkData::mac_address].
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
 pub struct MacAddr(pub [u8; 6]);
 
 impl MacAddr {

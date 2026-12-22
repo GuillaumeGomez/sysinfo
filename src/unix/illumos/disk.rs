@@ -261,6 +261,12 @@ impl DisksInner {
                 continue;
             }
 
+            let kind = match file_system {
+                "nfs" | "smbfs" if !refresh_kind.network() => continue,
+                "nfs" | "smbfs" => DiskKind::Network,
+                _ => DiskKind::Unknown(-1),
+            };
+
             let name = unescape_mnttab(name);
             let mount_point = PathBuf::from(OsString::from_vec(unescape_mnttab(mount_point)));
             let file_system = OsString::from(file_system);
@@ -276,7 +282,7 @@ impl DisksInner {
                 disk.inner.file_system = file_system;
                 if device_changed {
                     disk.inner.io_source = None;
-                    disk.inner.type_ = DiskKind::Unknown(-1);
+                    disk.inner.type_ = kind;
                     disk.inner.is_removable = false;
                 }
                 disk.inner.is_read_only = options.split(',').any(|option| option == "ro");
@@ -290,7 +296,7 @@ impl DisksInner {
             }
             c_mount_point.push(0);
             let mut inner = DiskInner {
-                type_: DiskKind::Unknown(-1),
+                type_: kind,
                 name: OsString::from_vec(name),
                 c_mount_point: c_mount_point
                     .into_iter()
