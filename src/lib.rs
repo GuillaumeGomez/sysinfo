@@ -314,6 +314,11 @@ mod test {
         // to find that user ID in the global user list
         for process in s.processes().values() {
             if let Some(uid) = process.user_id() {
+                #[cfg(target_os = "macos")]
+                if *uid == Uid(u32::MAX - 1) {
+                    // `get_user_by_id` returns `None` when the uid is "nobody"
+                    continue;
+                }
                 assert!(users.get_user_by_id(uid).is_some(), "No UID {uid:?} found");
             }
         }
