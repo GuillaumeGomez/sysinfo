@@ -1,101 +1,344 @@
 // Take a look at the license at the top of the repository in the LICENSE file.
 
-#[cfg(feature = "apple-sandbox")]
-pub(crate) unsafe fn get_cpu_frequency(_brand: &str) -> u64 {
-    0
-}
-
-#[cfg(not(feature = "apple-sandbox"))]
-pub(crate) unsafe fn get_cpu_frequency(brand: &str) -> u64 {
-    use crate::sys::utils::{IOReleaser, MAIN_PORT};
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    not(feature = "apple-sandbox")
+))]
+pub(crate) mod apple_silicon {
+    use crate::unix::apple::CpuInner;
+    use crate::unix::apple::cpu::{CpuUsage, compute_usage_of_cpu, update_cpu_usage};
+    use crate::unix::apple::inner::ffi::{
+        IOReportChannelGetChannelName, IOReportChannelGetGroup, IOReportCopyChannelsInGroup,
+        IOReportCreateSamples, IOReportCreateSamplesDelta, IOReportCreateSubscription,
+        IOReportStateGetCount, IOReportStateGetNameForIndex, IOReportStateGetResidency,
+    };
+    use crate::unix::apple::utils::MAIN_PORT;
+    use crate::unix::sys::cpu::{CpuData, get_vendor_id_and_brand};
+    use crate::unix::sys::inner::ffi::IOReportMergeChannels;
+    use crate::unix::sys::utils::IOReleaser;
+    use crate::{Cpu, CpuRefreshKind};
     use objc2_core_foundation::{
-        CFData, CFDictionary, CFRange, CFRetained, CFString, kCFAllocatorDefault,
+        CFArray, CFData, CFDictionary, CFMutableDictionary, CFRetained, CFString, CFType,
+        kCFAllocatorDefault,
     };
     use objc2_io_kit::{
         IOIteratorNext, IORegistryEntryCreateCFProperty, IORegistryEntryGetName,
-        IOServiceGetMatchingServices, IOServiceMatching, io_iterator_t, kIOReturnSuccess,
+        IOServiceGetMatchingServices, IOServiceMatching, IOServiceNameMatching, io_iterator_t,
+        io_registry_entry_t,
     };
+    use std::ptr::NonNull;
+    use std::sync::Arc;
 
-    unsafe {
-        let Some(matching) = IOServiceMatching(c"AppleARMIODevice".as_ptr().cast()) else {
-            sysinfo_debug!("IOServiceMatching call failed, `AppleARMIODevice` not found");
-            return 0;
-        };
-        let matching = CFRetained::<CFDictionary>::from(&matching);
+    pub(crate) enum AppleSiliconCoreType {
+        Efficiency,
+        Performance,
+        Super,
+    }
 
-        // Starting from mac M1, the above call returns nothing for the CPU frequency
-        // so we try to get it from another source. This code comes from
-        // <https://github.com/giampaolo/psutil/pull/2222>.
-        let mut iterator: io_iterator_t = 0;
-        let result = IOServiceGetMatchingServices(*MAIN_PORT, Some(matching), &mut iterator);
-        if result != kIOReturnSuccess {
-            sysinfo_debug!("Error: IOServiceGetMatchingServices() = {}", result);
-            return 0;
-        }
-        let iterator = match IOReleaser::new(iterator) {
-            Some(i) => i,
-            None => {
-                sysinfo_debug!(
-                    "Error: IOServiceGetMatchingServices() succeeded but returned invalid descriptor"
-                );
-                return 0;
-            }
-        };
-
-        let mut name = [0; 128];
-        let entry = loop {
-            let entry = match IOReleaser::new(IOIteratorNext(iterator.inner())) {
-                Some(d) => d,
-                None => {
-                    sysinfo_debug!("`pmgr` entry was not found in AppleARMIODevice service");
-                    return 0;
-                }
+    pub(crate) fn init_cpus(
+        port: libc::mach_port_t,
+        cpus: &mut Vec<Cpu>,
+        global_cpu: &mut CpuUsage,
+        refresh_kind: CpuRefreshKind,
+    ) {
+        unsafe {
+            let Some(matching) = IOServiceMatching(c"IOPlatformDevice".as_ptr()) else {
+                sysinfo_debug!("IOServiceMatching failed. `IOPlatformDevice` not found");
+                return;
             };
-            let status = IORegistryEntryGetName(entry.inner(), &mut name);
-            if status != libc::KERN_SUCCESS {
-                continue;
-            } else if libc::strcmp(name.as_ptr(), c"pmgr".as_ptr() as *const _) == 0 {
-                break entry;
+            let matching = CFRetained::<CFDictionary>::from(&matching);
+
+            let mut iterator: io_iterator_t = 0;
+            let ret = IOServiceGetMatchingServices(*MAIN_PORT, Some(matching), &mut iterator);
+            if ret != 0 {
+                sysinfo_debug!("IOServiceGetMatchingServices failed: {ret}");
+                return;
             }
-        };
 
-        let node_name = CFString::from_static_str("voltage-states5-sram");
+            let Some(iterator) = IOReleaser::new(iterator) else {
+                sysinfo_debug!(
+                    "IOServiceGetMatchingServices succeeded but returned invalid descriptor"
+                );
+                return;
+            };
 
-        let Some(core_ref) = IORegistryEntryCreateCFProperty(
-            entry.inner(),
-            Some(&node_name),
-            kCFAllocatorDefault,
-            0,
-        ) else {
-            sysinfo_debug!("`voltage-states5-sram` property not found");
-            return 0;
-        };
+            while let Some(cpu) = IOReleaser::new(IOIteratorNext(iterator.inner())) {
+                let entry: io_registry_entry_t = cpu.inner();
 
-        let Ok(core_ref) = core_ref.downcast::<CFData>() else {
-            sysinfo_debug!("`voltage-states5-sram` property was not CFData");
-            return 0;
-        };
+                if read_ioreg_property_string(entry, "device_type").as_deref() != Some("cpu\0") {
+                    continue;
+                }
 
-        let core_length = core_ref.length();
-        if core_length < 8 {
-            sysinfo_debug!("expected `voltage-states5-sram` buffer to have at least size 8");
-            return 0;
+                let mut buf = [0u8; 128];
+                let ret = IORegistryEntryGetName(entry, &mut buf as *mut _ as _);
+                if ret != 0 {
+                    sysinfo_debug!("IORegistryEntryGetName failed");
+                    continue;
+                }
+                let name = String::from_utf8_lossy(&buf)
+                    .trim()
+                    .trim_end_matches("\0")
+                    .to_string();
+
+                let (vendor_id, brand) = get_vendor_id_and_brand();
+
+                let core_type = match read_ioreg_property_string(entry, "cluster-type").as_deref() {
+                    Some("E\0") => AppleSiliconCoreType::Efficiency,
+                    Some("P\0") => AppleSiliconCoreType::Performance,
+                    Some("S\0") => AppleSiliconCoreType::Super,
+                    _ => {
+                        continue;
+                    }
+                };
+
+                cpus.push(Cpu {
+                    inner: CpuInner::new(
+                        name,
+                        Arc::new(CpuData::new(std::ptr::null_mut(), 0)), // mock data, overwritten in `update_cpu_usage`
+                        0,
+                        vendor_id.clone(),
+                        brand.clone(),
+                        core_type,
+                    ),
+                });
+            }
+
+            update_cpu_usage(port, global_cpu, |proc_data, cpu_info| {
+                let ncpu = cpus.len();
+
+                let mut percentage = 0f32;
+                let mut offset = 0;
+
+                for cpu in cpus {
+                    cpu.inner.usage.data = proc_data.clone();
+                    if refresh_kind.usage() {
+                        let cpu_usage = compute_usage_of_cpu(cpu, cpu_info, offset);
+                        cpu.inner.set_cpu_usage(cpu_usage);
+                        percentage += cpu.usage();
+                    }
+
+                    offset += libc::CPU_STATE_MAX as isize;
+                }
+                (percentage, ncpu)
+            });
         }
-        let mut max: u64 = 0;
-        core_ref.bytes(
-            CFRange {
-                location: core_length - 8,
-                length: 4,
-            },
-            &mut max as *mut _ as *mut _,
-        );
+    }
 
-        // Check taken from https://github.com/vladkens/macmon/commit/9e05a6f6e9aee01c4cd6e01e0639ac23f5820f18.
-        // Not sure if there is a better way to differentiate this.
-        if brand.contains("M1") || brand.contains("M2") || brand.contains("M3") {
-            max / 1_000_000
-        } else {
-            max / 1_000
+    // Based on https://github.com/exelban/stats/blob/fc3033afe6ea9e746048c7d903c325db78772136/Modules/CPU/readers.swift
+    pub(crate) fn get_cpu_frequency(brand: &str) -> Option<Vec<(String, u64)>> {
+        unsafe {
+            let generation: u32 = brand
+                .split_whitespace()
+                .find_map(|word| word.strip_prefix('M')?.parse().ok())
+                .unwrap_or(0);
+
+            let tables = frequency_tables(generation);
+
+            // getChannels()
+            let mut channels = Vec::new();
+            for sname in [
+                "CPU Complex Performance States",
+                "CPU Core Performance States",
+            ] {
+                let channel = IOReportCopyChannelsInGroup(
+                    Some(&CFString::from_str("CPU Stats")),
+                    Some(&CFString::from_str(sname)),
+                    0,
+                    0,
+                    0,
+                )?;
+                channels.push(channel);
+            }
+
+            let chan = channels.first()?;
+            for channel in channels.iter().skip(1) {
+                IOReportMergeChannels(chan, channel, None);
+            }
+
+            let size = chan.count();
+            let channels = CFMutableDictionary::new_copy(kCFAllocatorDefault, size, Some(chan))?;
+            if !channels
+                .cast_unchecked::<CFString, CFType>()
+                .contains_key(&CFString::from_str("IOReportChannels"))
+            {
+                return None;
+            }
+
+            // setup()
+            let mut dict: Option<NonNull<CFMutableDictionary>> = None;
+            let subscription =
+                IOReportCreateSubscription(std::ptr::null_mut(), &channels, &mut dict, 0, None);
+            std::mem::drop(dict.map(|v| CFRetained::from_raw(v)));
+
+            let _subscription_guard =
+                CFRetained::from_raw(NonNull::new(subscription.cast_mut())?.cast::<CFType>());
+
+            // getSamples()
+            let first = IOReportCreateSamples(subscription, &channels, None)?;
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let second = IOReportCreateSamples(subscription, &channels, None)?;
+            let delta = IOReportCreateSamplesDelta(&first, &second, None)?;
+
+            // collectIOSamples()
+            let items = delta
+                .cast_unchecked::<CFString, CFType>()
+                .get(&CFString::from_str("IOReportChannels"))?
+                .downcast::<CFArray>()
+                .ok()?;
+
+            let mut cores = Vec::new();
+
+            for item in items.cast_unchecked().iter() {
+                // read()
+                let Some(group) = IOReportChannelGetGroup(&item) else {
+                    continue;
+                };
+                if group.to_string() != "CPU Stats" {
+                    continue;
+                }
+
+                let Some(channel) = IOReportChannelGetChannelName(&item) else {
+                    continue;
+                };
+                let channel = channel.to_string();
+
+                let table_index = if channel.contains("ECPU") {
+                    0
+                } else if channel.contains("MCPU") || (generation < 5 && channel.contains("PCPU")) {
+                    1
+                } else if channel.contains("PCPU") {
+                    2
+                } else {
+                    continue;
+                };
+
+                // skip cluster values
+                if channel
+                    .split_once("CPU")
+                    .and_then(|(_, num)| num.parse::<u32>().ok())
+                    .is_none()
+                {
+                    continue;
+                }
+
+                let freqs = &tables[table_index];
+                let count = IOReportStateGetCount(&item);
+
+                // calculateFrequencies()
+
+                // skip idle time
+                let Some(offset) = (0..count).find(|&i| {
+                    IOReportStateGetNameForIndex(&item, i)
+                        .is_some_and(|s| !matches!(s.to_string().as_str(), "IDLE" | "DOWN" | "OFF"))
+                }) else {
+                    continue;
+                };
+                if (count - offset) as usize != freqs.len() {
+                    continue;
+                }
+
+                let mut total = 0.0;
+                let mut weighted = 0.0;
+                for (i, &freq) in (offset..count).zip(freqs) {
+                    let residency = IOReportStateGetResidency(&item, i) as f64;
+                    total += residency;
+                    weighted += residency * freq as f64;
+                }
+
+                let mhz = if total > 0.0 {
+                    (weighted / total).round() as u64
+                } else {
+                    freqs.iter().copied().min().unwrap_or(0) // fully idle, return min frequency
+                };
+                cores.push((channel, mhz));
+            }
+
+            Some(cores)
+        }
+    }
+
+    // Based on https://github.com/exelban/stats/blob/fc3033afe6ea9e746048c7d903c325db78772136/Kit/plugins/SystemKit.swift#L524
+    // getFrequencies()
+    fn frequency_tables(generation: u32) -> [Vec<u64>; 3] {
+        unsafe {
+            let keys = if generation < 5 {
+                ["voltage-states1-sram", "voltage-states5-sram", ""]
+            } else {
+                [
+                    "voltage-states1-sram",
+                    "voltage-states22-sram",
+                    "voltage-states5-sram",
+                ]
+            };
+            let mut tables: [Vec<u64>; 3] = Default::default();
+
+            for name in [c"pmgr", c"pmgr-child"] {
+                let Some(matching) = IOServiceNameMatching(name.as_ptr()) else {
+                    continue;
+                };
+                let matching = CFRetained::<CFDictionary>::from(&matching);
+
+                let mut iterator = 0;
+                let ret = IOServiceGetMatchingServices(*MAIN_PORT, Some(matching), &mut iterator);
+                if ret != 0 {
+                    continue;
+                }
+
+                let Some(iterator) = IOReleaser::new(iterator) else {
+                    sysinfo_debug!(
+                        "IOServiceGetMatchingServices succeeded but returned invalid descriptor"
+                    );
+                    continue;
+                };
+
+                while let Some(entry) = IOReleaser::new(IOIteratorNext(iterator.inner())) {
+                    for (table, key) in tables.iter_mut().zip(keys) {
+                        let key = CFString::from_static_str(key);
+                        let data =
+                            IORegistryEntryCreateCFProperty(entry.inner(), Some(&key), None, 0)
+                                .and_then(|value| value.downcast::<CFData>().ok());
+
+                        if let Some(data) = data {
+                            *table = data
+                                .to_vec()
+                                .as_chunks::<8>()
+                                .0
+                                .iter()
+                                .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]) as u64)
+                                .map(|f| {
+                                    // M1-M3 use Hz, later models use kHz
+                                    if generation < 4 {
+                                        f / 1_000_000
+                                    } else {
+                                        f / 1_000
+                                    }
+                                })
+                                .collect();
+                        }
+                    }
+                }
+            }
+
+            if tables[1].is_empty() {
+                sysinfo_debug!(
+                    "`voltage-states22-sram` table not found, falling back to voltage-states5-sram"
+                );
+                tables[1] = tables[2].clone();
+            }
+            tables
+        }
+    }
+
+    fn read_ioreg_property_string(entry: io_registry_entry_t, key: &str) -> Option<String> {
+        unsafe {
+            let key = CFString::from_str(key);
+            let property =
+                IORegistryEntryCreateCFProperty(entry, Some(&key), kCFAllocatorDefault, 0)?;
+
+            let data = property.downcast::<CFData>().ok()?;
+
+            Some(String::from_utf8_lossy(data.as_bytes_unchecked()).into_owned())
         }
     }
 }
