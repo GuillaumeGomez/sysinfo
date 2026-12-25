@@ -36,8 +36,13 @@ pub extern "C" fn sysinfo_init() -> CSystem {
 }
 
 /// Equivalent of `System::drop()`. Important in C to cleanup memory.
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_destroy(system: CSystem) {
+pub unsafe extern "C" fn sysinfo_destroy(system: CSystem) {
     assert!(!system.is_null());
     unsafe {
         drop(Box::from_raw(system as *mut System));
@@ -45,8 +50,13 @@ pub extern "C" fn sysinfo_destroy(system: CSystem) {
 }
 
 /// Equivalent of [`System::refresh_memory()`][crate::System#method.refresh_memory].
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_refresh_memory(system: CSystem) {
+pub unsafe extern "C" fn sysinfo_refresh_memory(system: CSystem) {
     assert!(!system.is_null());
     unsafe {
         let mut system: Box<System> = Box::from_raw(system as *mut System);
@@ -59,8 +69,13 @@ pub extern "C" fn sysinfo_refresh_memory(system: CSystem) {
 }
 
 /// Equivalent of [`System::refresh_cpu_usage()`][crate::System#method.refresh_cpu_usage].
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_refresh_cpu(system: CSystem) {
+pub unsafe extern "C" fn sysinfo_refresh_cpu(system: CSystem) {
     assert!(!system.is_null());
     unsafe {
         let mut system: Box<System> = Box::from_raw(system as *mut System);
@@ -73,8 +88,13 @@ pub extern "C" fn sysinfo_refresh_cpu(system: CSystem) {
 }
 
 /// Equivalent of [`System::refresh_all()`][crate::System#method.refresh_all].
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_refresh_all(system: CSystem) {
+pub unsafe extern "C" fn sysinfo_refresh_all(system: CSystem) {
     assert!(!system.is_null());
     unsafe {
         let mut system: Box<System> = Box::from_raw(system as *mut System);
@@ -89,8 +109,13 @@ pub extern "C" fn sysinfo_refresh_all(system: CSystem) {
 /// Equivalent of [`System::refresh_processes(ProcessesToUpdate::All)`].
 ///
 /// [`System::refresh_processes(ProcessesToUpdate::All)`]: crate::System#method.refresh_processes
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_refresh_processes(system: CSystem) {
+pub unsafe extern "C" fn sysinfo_refresh_processes(system: CSystem) {
     assert!(!system.is_null());
     unsafe {
         let mut system: Box<System> = Box::from_raw(system as *mut System);
@@ -105,8 +130,13 @@ pub extern "C" fn sysinfo_refresh_processes(system: CSystem) {
 /// Equivalent of [`System::refresh_processes(ProcessesToUpdate::Some(pid))`].
 ///
 /// [`System::refresh_processes(ProcessesToUpdate::Some(pid))`]: crate::System#method.refresh_processes
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_refresh_process(system: CSystem, pid: PID) {
+pub unsafe extern "C" fn sysinfo_refresh_process(system: CSystem, pid: PID) {
     assert!(!system.is_null());
     unsafe {
         let mut system: Box<System> = Box::from_raw(system as *mut System);
@@ -130,8 +160,13 @@ pub extern "C" fn sysinfo_disks_init() -> CDisks {
 }
 
 /// Equivalent of `Disks::drop()`. Important in C to cleanup memory.
+///
+/// # Safety
+///
+/// `disks` must be a pointer returned by [`sysinfo_disks_init`] which has not been passed to
+/// [`sysinfo_disks_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_disks_destroy(disks: CDisks) {
+pub unsafe extern "C" fn sysinfo_disks_destroy(disks: CDisks) {
     assert!(!disks.is_null());
     unsafe {
         drop(Box::from_raw(disks as *mut Disks));
@@ -139,8 +174,13 @@ pub extern "C" fn sysinfo_disks_destroy(disks: CDisks) {
 }
 
 /// Equivalent of [`Disks::refresh()`][crate::Disks#method.refresh].
+///
+/// # Safety
+///
+/// `disks` must be a pointer returned by [`sysinfo_disks_init`] which has not been passed to
+/// [`sysinfo_disks_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_disks_refresh(disks: CDisks) {
+pub unsafe extern "C" fn sysinfo_disks_refresh(disks: CDisks) {
     assert!(!disks.is_null());
     unsafe {
         let mut disks: Box<Disks> = Box::from_raw(disks as *mut Disks);
@@ -153,8 +193,13 @@ pub extern "C" fn sysinfo_disks_refresh(disks: CDisks) {
 }
 
 /// Equivalent of [`System::total_memory()`][crate::System#method.total_memory].
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_total_memory(system: CSystem) -> size_t {
+pub unsafe extern "C" fn sysinfo_total_memory(system: CSystem) -> size_t {
     assert!(!system.is_null());
     unsafe {
         let system: Box<System> = Box::from_raw(system as *mut System);
@@ -165,8 +210,13 @@ pub extern "C" fn sysinfo_total_memory(system: CSystem) -> size_t {
 }
 
 /// Equivalent of [`System::free_memory()`][crate::System#method.free_memory].
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_free_memory(system: CSystem) -> size_t {
+pub unsafe extern "C" fn sysinfo_free_memory(system: CSystem) -> size_t {
     assert!(!system.is_null());
     unsafe {
         let system: Box<System> = Box::from_raw(system as *mut System);
@@ -177,8 +227,13 @@ pub extern "C" fn sysinfo_free_memory(system: CSystem) -> size_t {
 }
 
 /// Equivalent of [`System::used_memory()`][crate::System#method.used_memory].
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_used_memory(system: CSystem) -> size_t {
+pub unsafe extern "C" fn sysinfo_used_memory(system: CSystem) -> size_t {
     assert!(!system.is_null());
     let system: Box<System> = unsafe { Box::from_raw(system as *mut System) };
     let ret = system.used_memory() as size_t;
@@ -187,8 +242,13 @@ pub extern "C" fn sysinfo_used_memory(system: CSystem) -> size_t {
 }
 
 /// Equivalent of [`System::total_swap()`][crate::System#method.total_swap].
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_total_swap(system: CSystem) -> size_t {
+pub unsafe extern "C" fn sysinfo_total_swap(system: CSystem) -> size_t {
     assert!(!system.is_null());
     unsafe {
         let system: Box<System> = Box::from_raw(system as *mut System);
@@ -199,8 +259,13 @@ pub extern "C" fn sysinfo_total_swap(system: CSystem) -> size_t {
 }
 
 /// Equivalent of [`System::free_swap()`][crate::System#method.free_swap].
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_free_swap(system: CSystem) -> size_t {
+pub unsafe extern "C" fn sysinfo_free_swap(system: CSystem) -> size_t {
     assert!(!system.is_null());
     unsafe {
         let system: Box<System> = Box::from_raw(system as *mut System);
@@ -211,8 +276,13 @@ pub extern "C" fn sysinfo_free_swap(system: CSystem) -> size_t {
 }
 
 /// Equivalent of [`System::used_swap()`][crate::System#method.used_swap].
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_used_swap(system: CSystem) -> size_t {
+pub unsafe extern "C" fn sysinfo_used_swap(system: CSystem) -> size_t {
     assert!(!system.is_null());
     unsafe {
         let system: Box<System> = Box::from_raw(system as *mut System);
@@ -225,8 +295,15 @@ pub extern "C" fn sysinfo_used_swap(system: CSystem) -> size_t {
 /// If [`System::cgroup_limits()`][crate::System#method.cgroup_limits] is available, set the
 /// corresponding output parameters and return true. Otherwise, return false. The output parameters
 /// may be null pointers, in which case they are ignored.
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
+///
+/// Each output pointer must be either null or valid for writes.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_cgroup_limits(
+pub unsafe extern "C" fn sysinfo_cgroup_limits(
     system: CSystem,
     total_memory: *mut size_t,
     free_memory: *mut size_t,
@@ -266,8 +343,13 @@ pub extern "C" fn sysinfo_networks_init() -> CNetworks {
 }
 
 /// Equivalent of `Networks::drop()`. Important in C to cleanup memory.
+///
+/// # Safety
+///
+/// `networks` must be a pointer returned by [`sysinfo_networks_init`] which has not been passed to
+/// [`sysinfo_networks_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_networks_destroy(networks: CNetworks) {
+pub unsafe extern "C" fn sysinfo_networks_destroy(networks: CNetworks) {
     assert!(!networks.is_null());
     unsafe {
         drop(Box::from_raw(networks as *mut Networks));
@@ -275,8 +357,13 @@ pub extern "C" fn sysinfo_networks_destroy(networks: CNetworks) {
 }
 
 /// Equivalent of [`Networks::refresh()`][crate::Networks#method.refresh].
+///
+/// # Safety
+///
+/// `networks` must be a pointer returned by [`sysinfo_networks_init`] which has not been passed to
+/// [`sysinfo_networks_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_networks_refresh(networks: CNetworks) {
+pub unsafe extern "C" fn sysinfo_networks_refresh(networks: CNetworks) {
     assert!(!networks.is_null());
     unsafe {
         let mut networks: Box<Networks> = Box::from_raw(networks as *mut Networks);
@@ -290,8 +377,13 @@ pub extern "C" fn sysinfo_networks_refresh(networks: CNetworks) {
 
 /// Equivalent of
 /// `system::networks().iter().fold(0, |acc, (_, data)| acc + data.received() as size_t)`.
+///
+/// # Safety
+///
+/// `networks` must be a pointer returned by [`sysinfo_networks_init`] which has not been passed to
+/// [`sysinfo_networks_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_networks_received(networks: CNetworks) -> size_t {
+pub unsafe extern "C" fn sysinfo_networks_received(networks: CNetworks) -> size_t {
     assert!(!networks.is_null());
     unsafe {
         let networks: Box<Networks> = Box::from_raw(networks as *mut Networks);
@@ -305,8 +397,13 @@ pub extern "C" fn sysinfo_networks_received(networks: CNetworks) -> size_t {
 
 /// Equivalent of
 /// `system::networks().iter().fold(0, |acc, (_, data)| acc + data.transmitted() as size_t)`.
+///
+/// # Safety
+///
+/// `networks` must be a pointer returned by [`sysinfo_networks_init`] which has not been passed to
+/// [`sysinfo_networks_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_networks_transmitted(networks: CNetworks) -> size_t {
+pub unsafe extern "C" fn sysinfo_networks_transmitted(networks: CNetworks) -> size_t {
     assert!(!networks.is_null());
     unsafe {
         let networks: Box<Networks> = Box::from_raw(networks as *mut Networks);
@@ -322,8 +419,16 @@ pub extern "C" fn sysinfo_networks_transmitted(networks: CNetworks) -> size_t {
 ///
 /// * `length` will contain the number of CPU usage added into `procs`.
 /// * `procs` will be allocated if it's null and will contain CPU usage.
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
+///
+/// `length` and `procs` must each be null or valid for reads and writes. If `*procs` isn't null,
+/// it must be valid for writing one `c_float` per CPU.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_cpus_usage(
+pub unsafe extern "C" fn sysinfo_cpus_usage(
     system: CSystem,
     length: *mut c_uint,
     procs: *mut *mut c_float,
@@ -355,8 +460,16 @@ pub extern "C" fn sysinfo_cpus_usage(
 /// # ⚠️ WARNING ⚠️
 ///
 /// While having this method returned processes, you should *never* call any refresh method!
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
+///
+/// `fn_pointer` must not refresh or destroy `system`, and `data` must be valid for whatever
+/// `fn_pointer` does with it.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_processes(
+pub unsafe extern "C" fn sysinfo_processes(
     system: CSystem,
     fn_pointer: Option<ProcessLoop>,
     data: *mut c_void,
@@ -388,8 +501,13 @@ pub extern "C" fn sysinfo_processes(
 ///
 /// While having this method returned process, you should *never* call any
 /// refresh method!
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_process_by_pid(system: CSystem, pid: PID) -> CProcess {
+pub unsafe extern "C" fn sysinfo_process_by_pid(system: CSystem, pid: PID) -> CProcess {
     assert!(!system.is_null());
     unsafe {
         let system: Box<System> = Box::from_raw(system as *mut System);
@@ -408,8 +526,16 @@ pub extern "C" fn sysinfo_process_by_pid(system: CSystem, pid: PID) -> CProcess 
 /// # ⚠️ WARNING ⚠️
 ///
 /// While having this method processes, you should *never* call any refresh method!
+///
+/// # Safety
+///
+/// `process` must be a pointer returned by [`sysinfo_process_by_pid`] or given to the
+/// [`sysinfo_processes`] callback, and the system it comes from must not have been refreshed
+/// or destroyed since.
+///
+/// `data` must be valid for whatever `fn_pointer` does with it.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_process_tasks(
+pub unsafe extern "C" fn sysinfo_process_tasks(
     process: CProcess,
     fn_pointer: Option<ProcessPidLoop>,
     data: *mut c_void,
@@ -435,8 +561,14 @@ pub extern "C" fn sysinfo_process_tasks(
 }
 
 /// Equivalent of [`Process::pid()`][crate::Process#method.pid].
+///
+/// # Safety
+///
+/// `process` must be a pointer returned by [`sysinfo_process_by_pid`] or given to the
+/// [`sysinfo_processes`] callback, and the system it comes from must not have been refreshed
+/// or destroyed since.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_process_pid(process: CProcess) -> PID {
+pub unsafe extern "C" fn sysinfo_process_pid(process: CProcess) -> PID {
     assert!(!process.is_null());
     let process = process as *const Process;
     unsafe { (*process).pid().0 as _ }
@@ -445,40 +577,77 @@ pub extern "C" fn sysinfo_process_pid(process: CProcess) -> PID {
 /// Equivalent of [`Process::parent()`][crate::Process#method.parent].
 ///
 /// In case there is no known parent, it returns `0`.
+///
+/// Calling it requires an `unsafe` block:
+///
+/// ```compile_fail,E0133
+/// let process: sysinfo::CProcess = std::ptr::dangling();
+/// sysinfo::sysinfo_process_parent_pid(process);
+/// ```
+///
+/// # Safety
+///
+/// `process` must be a pointer returned by [`sysinfo_process_by_pid`] or given to the
+/// [`sysinfo_processes`] callback, and the system it comes from must not have been refreshed
+/// or destroyed since.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_process_parent_pid(process: CProcess) -> PID {
+pub unsafe extern "C" fn sysinfo_process_parent_pid(process: CProcess) -> PID {
     assert!(!process.is_null());
     let process = process as *const Process;
     unsafe { (*process).parent().unwrap_or(Pid(0)).0 as _ }
 }
 
 /// Equivalent of [`Process::cpu_usage()`][crate::Process#method.cpu_usage].
+///
+/// # Safety
+///
+/// `process` must be a pointer returned by [`sysinfo_process_by_pid`] or given to the
+/// [`sysinfo_processes`] callback, and the system it comes from must not have been refreshed
+/// or destroyed since.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_process_cpu_usage(process: CProcess) -> c_float {
+pub unsafe extern "C" fn sysinfo_process_cpu_usage(process: CProcess) -> c_float {
     assert!(!process.is_null());
     let process = process as *const Process;
     unsafe { (*process).cpu_usage() }
 }
 
 /// Equivalent of [`Process::memory()`][crate::Process#method.memory].
+///
+/// # Safety
+///
+/// `process` must be a pointer returned by [`sysinfo_process_by_pid`] or given to the
+/// [`sysinfo_processes`] callback, and the system it comes from must not have been refreshed
+/// or destroyed since.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_process_memory(process: CProcess) -> size_t {
+pub unsafe extern "C" fn sysinfo_process_memory(process: CProcess) -> size_t {
     assert!(!process.is_null());
     let process = process as *const Process;
     unsafe { (*process).memory() as usize }
 }
 
 /// Equivalent of [`Process::virtual_memory()`][crate::Process#method.virtual_memory].
+///
+/// # Safety
+///
+/// `process` must be a pointer returned by [`sysinfo_process_by_pid`] or given to the
+/// [`sysinfo_processes`] callback, and the system it comes from must not have been refreshed
+/// or destroyed since.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_process_virtual_memory(process: CProcess) -> size_t {
+pub unsafe extern "C" fn sysinfo_process_virtual_memory(process: CProcess) -> size_t {
     assert!(!process.is_null());
     let process = process as *const Process;
     unsafe { (*process).virtual_memory() as usize }
 }
 
 /// Equivalent of [`Process::exe()`][crate::Process#method.exe].
+///
+/// # Safety
+///
+/// `process` must be a pointer returned by [`sysinfo_process_by_pid`] or given to the
+/// [`sysinfo_processes`] callback, and the system it comes from must not have been refreshed
+/// or destroyed since.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_process_executable_path(process: CProcess) -> RString {
+pub unsafe extern "C" fn sysinfo_process_executable_path(process: CProcess) -> RString {
     assert!(!process.is_null());
     let process = process as *const Process;
     unsafe {
@@ -492,8 +661,14 @@ pub extern "C" fn sysinfo_process_executable_path(process: CProcess) -> RString 
 }
 
 /// Equivalent of [`Process::root()`][crate::Process#method.root].
+///
+/// # Safety
+///
+/// `process` must be a pointer returned by [`sysinfo_process_by_pid`] or given to the
+/// [`sysinfo_processes`] callback, and the system it comes from must not have been refreshed
+/// or destroyed since.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_process_root_directory(process: CProcess) -> RString {
+pub unsafe extern "C" fn sysinfo_process_root_directory(process: CProcess) -> RString {
     assert!(!process.is_null());
     let process = process as *const Process;
     unsafe {
@@ -507,8 +682,14 @@ pub extern "C" fn sysinfo_process_root_directory(process: CProcess) -> RString {
 }
 
 /// Equivalent of [`Process::cwd()`][crate::Process#method.cwd].
+///
+/// # Safety
+///
+/// `process` must be a pointer returned by [`sysinfo_process_by_pid`] or given to the
+/// [`sysinfo_processes`] callback, and the system it comes from must not have been refreshed
+/// or destroyed since.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_process_current_directory(process: CProcess) -> RString {
+pub unsafe extern "C" fn sysinfo_process_current_directory(process: CProcess) -> RString {
     assert!(!process.is_null());
     let process = process as *const Process;
     unsafe {
@@ -522,8 +703,13 @@ pub extern "C" fn sysinfo_process_current_directory(process: CProcess) -> RStrin
 }
 
 /// Frees a C string created with `CString::into_raw()`.
+///
+/// # Safety
+///
+/// `s` must be null or a string returned by one of the `sysinfo_*` functions, which has not
+/// been freed yet.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_rstring_free(s: RString) {
+pub unsafe extern "C" fn sysinfo_rstring_free(s: RString) {
     if !s.is_null() {
         unsafe {
             let _ = CString::from_raw(s as usize as *mut _);
@@ -532,8 +718,13 @@ pub extern "C" fn sysinfo_rstring_free(s: RString) {
 }
 
 /// Equivalent of [`cpu::vendor_id()`].
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_cpu_vendor_id(system: CSystem) -> RString {
+pub unsafe extern "C" fn sysinfo_cpu_vendor_id(system: CSystem) -> RString {
     assert!(!system.is_null());
     unsafe {
         let system: Box<System> = Box::from_raw(system as *mut System);
@@ -552,8 +743,13 @@ pub extern "C" fn sysinfo_cpu_vendor_id(system: CSystem) -> RString {
 }
 
 /// Equivalent of [`cpu::brand()`].
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_cpu_brand(system: CSystem) -> RString {
+pub unsafe extern "C" fn sysinfo_cpu_brand(system: CSystem) -> RString {
     assert!(!system.is_null());
     unsafe {
         let system: Box<System> = Box::from_raw(system as *mut System);
@@ -572,8 +768,13 @@ pub extern "C" fn sysinfo_cpu_brand(system: CSystem) -> RString {
 }
 
 /// Equivalent of [`cpu::frequency()`].
+///
+/// # Safety
+///
+/// `system` must be a pointer returned by [`sysinfo_init`] which has not been passed to
+/// [`sysinfo_destroy`] yet, and it must not be used by another thread during this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn sysinfo_cpu_frequency(system: CSystem) -> u64 {
+pub unsafe extern "C" fn sysinfo_cpu_frequency(system: CSystem) -> u64 {
     assert!(!system.is_null());
     unsafe {
         let system: Box<System> = Box::from_raw(system as *mut System);
