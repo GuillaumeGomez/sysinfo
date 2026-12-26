@@ -367,7 +367,7 @@ jobs:
     strategy:
       matrix:
         toolchain:
-          - "1.95.0" # minimum supported rust version
+          - "1.97.0" # minimum supported rust version for a `wasm-pack` dependency
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
