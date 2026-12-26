@@ -7,8 +7,8 @@
 use std::io::{self, BufRead, Write};
 use std::str::FromStr;
 use sysinfo::{
-    Components, Disks, Error, Gpus, Groups, Motherboard, Networks, Pid, ProcessRefreshKind,
-    Product, SUPPORTED_SIGNALS, System, Users,
+    Components, DiskRefreshInclude, Disks, Error, Gpus, Groups, Motherboard, Networks, Pid,
+    ProcessRefreshKind, Product, SUPPORTED_SIGNALS, System, Users,
 };
 
 fn print_help() {
@@ -85,7 +85,10 @@ fn interpret_input(
         "refresh_disks" => match disks {
             Ok(disks) => {
                 println!("Refreshing disk list...");
-                disks.refresh(true);
+                disks.refresh(DiskRefreshInclude {
+                    network_disks: false,
+                    remove_not_listed_disks: true,
+                });
                 println!("Done.");
             }
             Err(error) => {
@@ -508,7 +511,7 @@ fn main() {
     println!("Getting system information...");
     let mut system = System::new_all();
     let mut networks = Networks::new_with_refreshed_list();
-    let mut disks = Disks::new_with_refreshed_list();
+    let mut disks = Disks::new_with_refreshed_list(false);
     let mut components = Components::new_with_refreshed_list();
     let mut users = Users::new_with_refreshed_list();
     let mut gpus = Gpus::new();

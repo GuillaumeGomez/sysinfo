@@ -12,7 +12,7 @@ use crate::{DiskUsage, Error};
 /// ```no_run
 /// use sysinfo::Disks;
 ///
-/// if let Ok(disks) = Disks::new_with_refreshed_list() {
+/// if let Ok(disks) = Disks::new_with_refreshed_list(false) {
 ///     for disk in &disks {
 ///         println!("{:?}: {:?}", disk.name(), disk.kind());
 ///     }
@@ -28,7 +28,7 @@ impl Disk {
     /// ```no_run
     /// use sysinfo::Disks;
     ///
-    /// if let Ok(disks) = Disks::new_with_refreshed_list() {
+    /// if let Ok(disks) = Disks::new_with_refreshed_list(false) {
     ///     for disk in &disks {
     ///         println!("[{:?}] {:?}", disk.name(), disk.kind());
     ///     }
@@ -47,7 +47,7 @@ impl Disk {
     /// ```no_run
     /// use sysinfo::Disks;
     ///
-    /// if let Ok(disks) = Disks::new_with_refreshed_list() {
+    /// if let Ok(disks) = Disks::new_with_refreshed_list(false) {
     ///     for disk in &disks {
     ///         println!("[{:?}] {:?}", disk.name(), disk.id());
     ///     }
@@ -62,7 +62,7 @@ impl Disk {
     /// ```no_run
     /// use sysinfo::Disks;
     ///
-    /// if let Ok(disks) = Disks::new_with_refreshed_list() {
+    /// if let Ok(disks) = Disks::new_with_refreshed_list(false) {
     ///     for disk in &disks {
     ///         println!("{:?}", disk.name());
     ///     }
@@ -77,7 +77,7 @@ impl Disk {
     /// ```no_run
     /// use sysinfo::Disks;
     ///
-    /// if let Ok(disks) = Disks::new_with_refreshed_list() {
+    /// if let Ok(disks) = Disks::new_with_refreshed_list(false) {
     ///     for disk in &disks {
     ///         println!("[{:?}] {:?}", disk.name(), disk.file_system());
     ///     }
@@ -92,7 +92,7 @@ impl Disk {
     /// ```no_run
     /// use sysinfo::Disks;
     ///
-    /// if let Ok(disks) = Disks::new_with_refreshed_list() {
+    /// if let Ok(disks) = Disks::new_with_refreshed_list(false) {
     ///     for disk in &disks {
     ///         println!("[{:?}] {:?}", disk.name(), disk.mount_point());
     ///     }
@@ -107,7 +107,7 @@ impl Disk {
     /// ```no_run
     /// use sysinfo::Disks;
     ///
-    /// if let Ok(disks) = Disks::new_with_refreshed_list() {
+    /// if let Ok(disks) = Disks::new_with_refreshed_list(false) {
     ///     for disk in &disks {
     ///         println!("[{:?}] {}B", disk.name(), disk.total_space());
     ///     }
@@ -122,7 +122,7 @@ impl Disk {
     /// ```no_run
     /// use sysinfo::Disks;
     ///
-    /// if let Ok(disks) = Disks::new_with_refreshed_list() {
+    /// if let Ok(disks) = Disks::new_with_refreshed_list(false) {
     ///     for disk in &disks {
     ///         println!("[{:?}] {}B", disk.name(), disk.available_space());
     ///     }
@@ -137,7 +137,7 @@ impl Disk {
     /// ```no_run
     /// use sysinfo::Disks;
     ///
-    /// if let Ok(disks) = Disks::new_with_refreshed_list() {
+    /// if let Ok(disks) = Disks::new_with_refreshed_list(false) {
     ///     for disk in &disks {
     ///         println!("[{:?}] {}", disk.name(), disk.is_removable());
     ///     }
@@ -152,7 +152,7 @@ impl Disk {
     /// ```no_run
     /// use sysinfo::Disks;
     ///
-    /// if let Ok(disks) = Disks::new_with_refreshed_list() {
+    /// if let Ok(disks) = Disks::new_with_refreshed_list(false) {
     ///     for disk in &disks {
     ///         println!("[{:?}] is read-only: {}", disk.name(), disk.is_read_only());
     ///     }
@@ -169,7 +169,7 @@ impl Disk {
     /// ```no_run
     /// use sysinfo::Disks;
     ///
-    /// if let Ok(mut disks) = Disks::new_with_refreshed_list() {
+    /// if let Ok(mut disks) = Disks::new_with_refreshed_list(false) {
     ///     for disk in &mut disks {
     ///         disk.refresh();
     ///     }
@@ -184,7 +184,7 @@ impl Disk {
     /// ```no_run
     /// use sysinfo::{Disks, DiskRefreshKind};
     ///
-    /// if let Ok(mut disks) = Disks::new_with_refreshed_list() {
+    /// if let Ok(mut disks) = Disks::new_with_refreshed_list(false) {
     ///     for disk in &mut disks {
     ///         disk.refresh_specifics(DiskRefreshKind::nothing());
     ///     }
@@ -199,7 +199,7 @@ impl Disk {
     /// ```no_run
     /// use sysinfo::Disks;
     ///
-    /// if let Ok(disks) = Disks::new_with_refreshed_list() {
+    /// if let Ok(disks) = Disks::new_with_refreshed_list(false) {
     ///     for disk in &disks {
     ///         println!("[{:?}] disk usage: {:?}", disk.name(), disk.usage());
     ///     }
@@ -215,7 +215,7 @@ impl Disk {
 /// ```no_run
 /// use sysinfo::Disks;
 ///
-/// if let Ok(disks) = Disks::new_with_refreshed_list() {
+/// if let Ok(disks) = Disks::new_with_refreshed_list(false) {
 ///     for disk in &disks {
 ///         println!("{disk:?}");
 ///     }
@@ -224,11 +224,6 @@ impl Disk {
 ///
 /// ⚠️ Note that tmpfs mounts are excluded by default under Linux.
 /// To display tmpfs mount points, the `linux-tmpfs` feature must be enabled.
-///
-/// ⚠️ Note that network devices are excluded by default.
-/// To display mount points using the CIFS and NFS protocols, the [`DiskRefreshKind::with_network`]
-/// refresh option must be enabled. Note, however, that sysinfo may hang under certain
-/// circumstances. For example, if a mounted network share becomes unreachable.
 pub struct Disks {
     inner: crate::DisksInner,
 }
@@ -251,16 +246,34 @@ impl<'a> IntoIterator for &'a mut Disks {
     }
 }
 
+/// Contains options about the kind of disks we want to retrieve (unlike [`DiskRefreshKind`] which
+/// is about what information about a disk we want to refresh/retrieve) and also whether or not we
+/// should keep disk which have been removed from the system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskRefreshInclude {
+    /// If set to `true`, will also retrieve network disks.
+    ///
+    /// To display mount points using the CIFS and NFS protocols, this option must be enabled.
+    /// ⚠️ Note, however, that sysinfo may hang under certain circumstances. For example, if a
+    /// mounted network share becomes unreachable.
+    pub network_disks: bool,
+    /// If set to `true`, if a [`Disk`] isn't listed anymore, it will be removed from the list.
+    pub remove_not_listed_disks: bool,
+}
+
 impl Disks {
     /// Creates a new empty [`Disks`][crate::Disks] type.
     ///
     /// If you want it to be filled directly, take a look at [`Disks::new_with_refreshed_list`].
     ///
     /// ```no_run
-    /// use sysinfo::Disks;
+    /// use sysinfo::{DiskRefreshInclude, Disks};
     ///
     /// if let Ok(mut disks) = Disks::new() {
-    ///     disks.refresh(false);
+    ///     disks.refresh(DiskRefreshInclude {
+    ///         network_disks: false,
+    ///         remove_not_listed_disks: false,
+    ///     });
     ///     for disk in &disks {
     ///         println!("{disk:?}");
     ///     }
@@ -274,64 +287,85 @@ impl Disks {
 
     /// Creates a new [`Disks`][crate::Disks] type with the disk list loaded.
     ///
-    /// Equivalent to <code>[Disks::new_with_refreshed_list_specifics]\([DiskRefreshKind::everything]\().without_network\())</code>.
+    /// Equivalent to <code>[Disks::new_with_refreshed_list_specifics]\([DiskRefreshKind::default]\(), network_disks)</code>.
+    ///
+    /// ⚠️ If `network_disks` is set to `true`, `sysinfo` may hang under certain circumstances.
     ///
     /// ```no_run
     /// use sysinfo::Disks;
     ///
-    /// if let Ok(mut disks) = Disks::new_with_refreshed_list() {
+    /// if let Ok(mut disks) = Disks::new_with_refreshed_list(false) {
     ///     for disk in &disks {
     ///         println!("{disk:?}");
     ///     }
     /// }
     /// ```
-    pub fn new_with_refreshed_list() -> Result<Self, Error> {
-        Self::new_with_refreshed_list_specifics(DiskRefreshKind::default())
+    pub fn new_with_refreshed_list(network_disks: bool) -> Result<Self, Error> {
+        Self::new_with_refreshed_list_specifics(DiskRefreshKind::default(), network_disks)
     }
 
     /// Creates a new [`Disks`][crate::Disks] type with the disk list loaded
     /// and refreshed according to the given [`DiskRefreshKind`].
     ///
+    /// ⚠️ If `network_disks` is set to `true`, `sysinfo` may hang under certain circumstances.
+    ///
     /// ```no_run
     /// use sysinfo::{Disks, DiskRefreshKind};
     ///
-    /// if let Ok(mut disks) = Disks::new_with_refreshed_list_specifics(DiskRefreshKind::nothing()) {
+    /// if let Ok(mut disks) = Disks::new_with_refreshed_list_specifics(DiskRefreshKind::nothing(), false) {
     ///     for disk in &disks {
     ///         println!("{disk:?}");
     ///     }
     /// }
     /// ```
-    pub fn new_with_refreshed_list_specifics(refreshes: DiskRefreshKind) -> Result<Self, Error> {
+    pub fn new_with_refreshed_list_specifics(
+        refreshes: DiskRefreshKind,
+        network_disks: bool,
+    ) -> Result<Self, Error> {
         let mut disks = Self::new()?;
-        disks.refresh_specifics(false, refreshes);
+        disks.refresh_specifics(
+            DiskRefreshInclude {
+                remove_not_listed_disks: false,
+                network_disks,
+            },
+            refreshes,
+        );
         Ok(disks)
     }
 
     /// Refreshes the listed disks' information.
     ///
-    /// Like [`Disks::new_with_refreshed_list`], it leaves network devices out.
+    /// Equivalent to <code>[Disks::refresh_specifics]\(refresh_include, [DiskRefreshKind::everything]\())</code>.
     ///
-    /// Equivalent to <code>[Disks::refresh_specifics]\([DiskRefreshKind::everything]\().without_network\())</code>.
-    pub fn refresh(&mut self, remove_not_listed_disks: bool) {
-        self.inner.refresh_specifics(
-            remove_not_listed_disks,
-            DiskRefreshKind::everything().without_network(),
-        );
+    /// ⚠️ If [`DiskRefreshInclude::network_disks`] is set to `true`, `sysinfo` may hang under
+    /// certain circumstances.
+    pub fn refresh(&mut self, refresh_include: DiskRefreshInclude) {
+        self.inner
+            .refresh_specifics(refresh_include, DiskRefreshKind::everything());
     }
 
     /// Refreshes the disks' information according to the given [`DiskRefreshKind`].
     ///
     /// ```no_run
-    /// use sysinfo::Disks;
+    /// use sysinfo::{DiskRefreshInclude, DiskRefreshKind, Disks};
     ///
-    /// if let Ok(mut disks) = Disks::new_with_refreshed_list() {
+    /// if let Ok(mut disks) = Disks::new_with_refreshed_list(false) {
     ///     // We wait some time...?
-    ///     disks.refresh(true);
+    ///     disks.refresh_specifics(
+    ///         DiskRefreshInclude {
+    ///             network_disks: false,
+    ///             remove_not_listed_disks: true,
+    ///         },
+    ///         DiskRefreshKind::everything(),
+    ///     );
     /// }
     /// ```
-    pub fn refresh_specifics(&mut self, remove_not_listed_disks: bool, refreshes: DiskRefreshKind) {
-        self.inner
-            .refresh_specifics(remove_not_listed_disks, refreshes);
+    pub fn refresh_specifics(
+        &mut self,
+        refresh_include: DiskRefreshInclude,
+        refreshes: DiskRefreshKind,
+    ) {
+        self.inner.refresh_specifics(refresh_include, refreshes);
     }
 }
 
@@ -362,7 +396,7 @@ impl From<Disks> for Vec<Disk> {
 /// ```no_run
 /// use sysinfo::Disks;
 ///
-/// if let Ok(disks) = Disks::new_with_refreshed_list() {
+/// if let Ok(disks) = Disks::new_with_refreshed_list(false) {
 ///     for disk in &disks {
 ///         println!("{:?}: {:?}", disk.name(), disk.kind());
 ///     }
@@ -403,15 +437,11 @@ impl fmt::Display for DiskKind {
 /// * `kind` is about refreshing the [`Disk::kind`] information.
 /// * `storage` is about refreshing the [`Disk::available_space`] and [`Disk::total_space`] information.
 /// * `io_usage` is about refreshing the [`Disk::usage`] information.
-/// * `network` is about refreshing remote storage information. This is set to `false` by default.
-///
-///  ⚠️ `sysinfo` may hang under certain circumstances when `network` is set to `true`.
-/// See [`Disks`][crate::Disks] for more information.
 ///
 /// ```no_run
 /// use sysinfo::{Disks, DiskRefreshKind};
 ///
-/// if let Ok(disks) = Disks::new_with_refreshed_list_specifics(DiskRefreshKind::everything()) {
+/// if let Ok(disks) = Disks::new_with_refreshed_list_specifics(DiskRefreshKind::everything(), false) {
 ///     for disk in &disks {
 ///         assert!(disk.total_space() != 0);
 ///     }
@@ -422,7 +452,6 @@ pub struct DiskRefreshKind {
     kind: bool,
     storage: bool,
     io_usage: bool,
-    network: bool,
 }
 
 impl Default for DiskRefreshKind {
@@ -431,7 +460,6 @@ impl Default for DiskRefreshKind {
     /// - `kind`: `true`
     /// - `storage`: `true`
     /// - `io_usage`: `true`
-    /// - `network`: `false`
     ///
     /// ```no_run
     /// use sysinfo::DiskRefreshKind;
@@ -441,14 +469,12 @@ impl Default for DiskRefreshKind {
     /// assert_eq!(r.kind(), true);
     /// assert_eq!(r.storage(), true);
     /// assert_eq!(r.io_usage(), true);
-    /// assert_eq!(r.network(), false);
     /// ```
     fn default() -> Self {
         Self {
             kind: true,
             storage: true,
             io_usage: true,
-            network: false,
         }
     }
 }
@@ -464,14 +490,12 @@ impl DiskRefreshKind {
     /// assert_eq!(r.kind(), false);
     /// assert_eq!(r.storage(), false);
     /// assert_eq!(r.io_usage(), false);
-    /// assert_eq!(r.network(), false);
     /// ```
     pub fn nothing() -> Self {
         Self {
             kind: false,
             storage: false,
             io_usage: false,
-            network: false,
         }
     }
 
@@ -485,21 +509,18 @@ impl DiskRefreshKind {
     /// assert_eq!(r.kind(), true);
     /// assert_eq!(r.storage(), true);
     /// assert_eq!(r.io_usage(), true);
-    /// assert_eq!(r.network(), true);
     /// ```
     pub fn everything() -> Self {
         Self {
             kind: true,
             storage: true,
             io_usage: true,
-            network: true,
         }
     }
 
     impl_get_set!(DiskRefreshKind, kind, with_kind, without_kind);
     impl_get_set!(DiskRefreshKind, storage, with_storage, without_storage);
     impl_get_set!(DiskRefreshKind, io_usage, with_io_usage, without_io_usage);
-    impl_get_set!(DiskRefreshKind, network, with_network, without_network);
 }
 
 #[cfg(test)]
@@ -531,20 +552,17 @@ mod tests {
         assert!(r.kind());
         assert!(r.storage());
         assert!(r.io_usage());
-        assert!(!r.network());
 
         let r = crate::DiskRefreshKind::nothing();
 
         assert!(!r.kind());
         assert!(!r.storage());
         assert!(!r.io_usage());
-        assert!(!r.network());
 
         let r = crate::DiskRefreshKind::everything();
 
         assert!(r.kind());
         assert!(r.storage());
         assert!(r.io_usage());
-        assert!(r.network());
     }
 }

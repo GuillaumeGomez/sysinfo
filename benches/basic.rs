@@ -75,7 +75,7 @@ fn bench_refresh_process(b: &mut test::Bencher) {
 
 #[bench]
 fn bench_refresh_disk(b: &mut test::Bencher) {
-    let Ok(mut disks) = sysinfo::Disks::new_with_refreshed_list() else {
+    let Ok(mut disks) = sysinfo::Disks::new_with_refreshed_list(false) else {
         return;
     };
 
@@ -87,12 +87,15 @@ fn bench_refresh_disk(b: &mut test::Bencher) {
 
 #[bench]
 fn bench_refresh_disks(b: &mut test::Bencher) {
-    let Ok(mut disks) = sysinfo::Disks::new_with_refreshed_list() else {
+    let Ok(mut disks) = sysinfo::Disks::new_with_refreshed_list(false) else {
         return;
     };
 
     b.iter(move || {
-        black_box(disks.refresh(true));
+        black_box(disks.refresh(sysinfo::DiskRefreshInclude {
+            network_disks: false,
+            remove_not_listed_disks: true,
+        }));
     });
 }
 

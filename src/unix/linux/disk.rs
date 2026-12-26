@@ -1,7 +1,7 @@
 // Take a look at the license at the top of the repository in the LICENSE file.
 
 use crate::sys::utils::{get_all_utf8_data, to_cpath};
-use crate::{Disk, DiskKind, DiskRefreshKind, DiskUsage, DisksInner, Error};
+use crate::{Disk, DiskKind, DiskRefreshInclude, DiskRefreshKind, DiskUsage, DisksInner, Error};
 
 use libc::statvfs;
 use std::collections::HashMap;
@@ -177,16 +177,17 @@ impl DisksInner {
 
     pub(crate) fn refresh_specifics(
         &mut self,
-        remove_not_listed_disks: bool,
+        refresh_include: DiskRefreshInclude,
         refresh_kind: DiskRefreshKind,
     ) {
         get_all_list(
             &mut self.disks,
             &get_all_utf8_data("/proc/mounts", 16_385).unwrap_or_default(),
+            refresh_include.network_disks,
             refresh_kind,
         );
 
-        if remove_not_listed_disks {
+        if refresh_include.remove_not_listed_disks {
             self.disks.retain_mut(|disk| {
                 if !disk.inner.updated {
                     return false;
@@ -363,7 +364,12 @@ fn find_type_for_device_name(device_name: &OsStr) -> DiskKind {
     }
 }
 
-fn get_all_list(container: &mut Vec<Disk>, content: &str, refresh_kind: DiskRefreshKind) {
+fn get_all_list(
+    container: &mut Vec<Disk>,
+    content: &str,
+    network_disks: bool,
+    refresh_kind: DiskRefreshKind,
+) {
     // The goal of this array is to list all removable devices (the ones whose name starts with
     // "usb-").
     let removable_entries = match fs::read_dir("/dev/disk/by-id/") {
@@ -423,7 +429,7 @@ fn get_all_list(container: &mut Vec<Disk>, content: &str, refresh_kind: DiskRefr
                 => true,
                 "tmpfs" => !cfg!(feature = "linux-tmpfs"),
                 // calling statvfs on a mounted CIFS or NFS or through autofs may hang, when they are mounted with option: hard
-                "cifs" | "nfs" | "nfs4" | "autofs" => !refresh_kind.network(),
+                "cifs" | "nfs" | "nfs4" | "autofs" => !network_disks,
                 _ => false,
             };
 

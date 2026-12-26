@@ -1,6 +1,9 @@
 // Take a look at the license at the top of the repository in the LICENSE file.
 
-use crate::{Disks, Motherboard, Networks, Pid, Process, ProcessesToUpdate, Product, System};
+use crate::{
+    DiskRefreshInclude, Disks, Motherboard, Networks, Pid, Process, ProcessesToUpdate, Product,
+    System,
+};
 use libc::{self, c_char, c_float, c_uint, c_void, size_t};
 use std::borrow::BorrowMut;
 use std::ffi::CString;
@@ -146,7 +149,10 @@ pub extern "C" fn sysinfo_disks_refresh(disks: CDisks) {
         let mut disks: Box<Disks> = Box::from_raw(disks as *mut Disks);
         {
             let disks: &mut Disks = disks.borrow_mut();
-            disks.refresh(true);
+            disks.refresh(DiskRefreshInclude {
+                network_disks: false,
+                remove_not_listed_disks: true,
+            });
         }
         let _ = Box::into_raw(disks);
     }

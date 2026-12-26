@@ -1,7 +1,7 @@
 // Take a look at the license at the top of the repository in the LICENSE file.
 
 use crate::sys::utils::HandleWrapper;
-use crate::{Disk, DiskKind, DiskRefreshKind, DiskUsage, Error as SError};
+use crate::{Disk, DiskKind, DiskRefreshInclude, DiskRefreshKind, DiskUsage, Error as SError};
 
 use std::ffi::{OsStr, OsString};
 use std::mem::size_of;
@@ -309,11 +309,11 @@ impl DisksInner {
 
     pub(crate) fn refresh_specifics(
         &mut self,
-        remove_not_listed_disks: bool,
+        refresh_include: DiskRefreshInclude,
         refreshes: DiskRefreshKind,
     ) {
         unsafe {
-            get_list(&mut self.disks, remove_not_listed_disks, refreshes);
+            get_list(&mut self.disks, refresh_include, refreshes);
         }
     }
 
@@ -352,15 +352,15 @@ unsafe fn get_drive_size(mount_point: &[u16]) -> Option<(u64, u64)> {
 
 pub(crate) unsafe fn get_list(
     disks: &mut Vec<Disk>,
-    remove_not_listed_disks: bool,
+    refresh_include: DiskRefreshInclude,
     refreshes: DiskRefreshKind,
 ) {
     get_local_volumes(disks, refreshes);
-    if refreshes.network() {
+    if refresh_include.network_disks {
         get_remote_volumes(disks, refreshes);
     }
 
-    if remove_not_listed_disks {
+    if refresh_include.remove_not_listed_disks {
         disks.retain_mut(|disk| {
             if !disk.inner.updated {
                 return false;

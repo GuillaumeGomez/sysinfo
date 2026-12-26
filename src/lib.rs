@@ -91,7 +91,7 @@ cfg_select! {
 #[cfg(feature = "component")]
 pub use crate::common::component::{Component, Components};
 #[cfg(feature = "disk")]
-pub use crate::common::disk::{Disk, DiskKind, DiskRefreshKind, Disks};
+pub use crate::common::disk::{Disk, DiskKind, DiskRefreshInclude, DiskRefreshKind, Disks};
 #[cfg(feature = "gpu")]
 pub use crate::common::gpu::{Gpu, Gpus, PCI};
 #[cfg(feature = "network")]
@@ -351,6 +351,7 @@ mod test {
         impl HasSendAndSync for Disk {}
         impl HasSendAndSync for Disks {}
         impl HasSendAndSync for DiskRefreshKind {}
+        impl HasSendAndSync for DiskRefreshInclude {}
         impl HasSendAndSync for DiskUsage {}
         impl HasSendAndSync for Gid {}
         impl HasSendAndSync for Group {}
