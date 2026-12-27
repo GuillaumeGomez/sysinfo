@@ -10,7 +10,7 @@ use libc::{c_char, getmntinfo};
 
 use super::ffi;
 use super::utils::c_buf_to_utf8_str;
-use crate::{Disk, DiskKind, DiskRefreshKind, DiskUsage, DisksInner, Error};
+use crate::{Disk, DiskKind, DiskRefreshInclude, DiskRefreshKind, DiskUsage, DisksInner, Error};
 
 #[derive(Debug)]
 pub(crate) struct DiskInner {
@@ -120,10 +120,10 @@ impl DisksInner {
 
     pub(crate) fn refresh_specifics(
         &mut self,
-        remove_not_listed_disks: bool,
+        refresh_include: DiskRefreshInclude,
         refresh_kind: DiskRefreshKind,
     ) {
-        unsafe { get_all_list(&mut self.disks, remove_not_listed_disks, refresh_kind) }
+        unsafe { get_all_list(&mut self.disks, refresh_include, refresh_kind) }
     }
 
     pub(crate) fn list(&self) -> &[Disk] {
@@ -302,7 +302,7 @@ fn get_dev_id(path: &[c_char]) -> Vec<c_char> {
 
 pub unsafe fn get_all_list(
     container: &mut Vec<Disk>,
-    remove_not_listed_disks: bool,
+    refresh_include: DiskRefreshInclude,
     refresh_kind: DiskRefreshKind,
 ) {
     let mut mnt_buf: *mut libc::statvfs = null_mut();
@@ -322,8 +322,8 @@ pub unsafe fn get_all_list(
         if (fs_info.f_flag & libc::MNT_IGNORE as u64) != 0 {
             continue;
         }
-        // Non-local disk.
-        if (fs_info.f_flag & libc::MNT_LOCAL as u64) == 0 {
+        // Non-local disks are excluded unless asked for.
+        if !refresh_include.network_disks && (fs_info.f_flag & libc::MNT_LOCAL as u64) == 0 {
             continue;
         }
         if fs_info.f_mntfromname[0] == 0 || fs_info.f_mntonname[0] == 0 {
@@ -423,7 +423,7 @@ pub unsafe fn get_all_list(
         }
     }
 
-    if remove_not_listed_disks {
+    if refresh_include.remove_not_listed_disks {
         container.retain_mut(|disk| {
             if !disk.inner.updated {
                 return false;

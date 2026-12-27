@@ -1,6 +1,6 @@
 // Take a look at the license at the top of the repository in the LICENSE file.
 
-use crate::{Disk, DiskKind, DiskRefreshKind, DiskUsage, Error};
+use crate::{Disk, DiskKind, DiskRefreshInclude, DiskRefreshKind, DiskUsage, Error};
 
 use std::{ffi::OsStr, path::Path};
 
@@ -74,7 +74,7 @@ impl DisksInner {
 
     pub(crate) fn refresh_specifics(
         &mut self,
-        _remove_not_listed_disks: bool,
+        _refresh_include: DiskRefreshInclude,
         _refreshes: DiskRefreshKind,
     ) {
         // Does nothing.

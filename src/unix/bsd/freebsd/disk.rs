@@ -16,7 +16,7 @@ use super::ffi::{
     geom_stats_snapshot_get, geom_stats_snapshot_next, geom_stats_snapshot_reset,
 };
 use super::utils::{c_buf_to_utf8_str, get_sys_value_str_by_name};
-use crate::{Disk, DiskKind, DiskRefreshKind, DiskUsage, DisksInner, Error};
+use crate::{Disk, DiskKind, DiskRefreshInclude, DiskRefreshKind, DiskUsage, DisksInner, Error};
 
 #[derive(Debug)]
 pub(crate) struct DiskInner {
@@ -121,10 +121,10 @@ impl DisksInner {
 
     pub(crate) fn refresh_specifics(
         &mut self,
-        remove_not_listed_disks: bool,
+        refresh_include: DiskRefreshInclude,
         refresh_kind: DiskRefreshKind,
     ) {
-        unsafe { get_all_list(&mut self.disks, remove_not_listed_disks, refresh_kind) }
+        unsafe { get_all_list(&mut self.disks, refresh_include, refresh_kind) }
     }
 
     pub(crate) fn list(&self) -> &[Disk] {
@@ -347,7 +347,7 @@ fn get_disks_mapping() -> HashMap<String, String> {
 
 pub unsafe fn get_all_list(
     container: &mut Vec<Disk>,
-    remove_not_listed_disks: bool,
+    refresh_include: DiskRefreshInclude,
     refresh_kind: DiskRefreshKind,
 ) {
     let mut fs_infos: *mut libc::statfs = null_mut();
@@ -394,7 +394,7 @@ pub unsafe fn get_all_list(
             // and `statvfs` are never called on them, as both hang if the server stops
             // answering. They're known by type, as on Linux, rather than by `MNT_LOCAL`,
             // which FreeBSD clears for every FUSE file system, local disks included.
-            b"nfs" | b"smbfs" if !refresh_kind.network() => {
+            b"nfs" | b"smbfs" if !refresh_include.network_disks => {
                 sysinfo_debug!(
                     "Network filesystem `{:?}`, ignoring it.",
                     c_buf_to_utf8_str(&fs_info.f_fstypename),
@@ -473,7 +473,7 @@ pub unsafe fn get_all_list(
         }
     }
 
-    if remove_not_listed_disks {
+    if refresh_include.remove_not_listed_disks {
         container.retain_mut(|disk| {
             if !disk.inner.updated {
                 return false;

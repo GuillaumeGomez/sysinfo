@@ -1,7 +1,7 @@
 // Take a look at the license at the top of the repository in the LICENSE file.
 
 use crate::sys::ffi;
-use crate::{Disk, DiskKind, DiskRefreshKind, DiskUsage, DisksInner, Error};
+use crate::{Disk, DiskKind, DiskRefreshInclude, DiskRefreshKind, DiskUsage, DisksInner, Error};
 
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFURL, kCFAllocatorDefault,
@@ -225,18 +225,18 @@ impl DisksInner {
 
     pub(crate) fn refresh_specifics(
         &mut self,
-        remove_not_listed_disks: bool,
+        refresh_include: DiskRefreshInclude,
         refresh_kind: DiskRefreshKind,
     ) {
         unsafe {
             // SAFETY: We don't keep any Objective-C objects around because we
             // don't make any direct Objective-C calls in this code.
             with_autorelease(|| {
-                get_list(&mut self.disks, refresh_kind);
+                get_list(&mut self.disks, refresh_include.network_disks, refresh_kind);
             })
         }
 
-        if remove_not_listed_disks {
+        if refresh_include.remove_not_listed_disks {
             self.disks.retain_mut(|disk| {
                 if !disk.inner.updated {
                     return false;
@@ -260,7 +260,7 @@ impl DisksInner {
     }
 }
 
-unsafe fn get_list(container: &mut Vec<Disk>, refresh_kind: DiskRefreshKind) {
+unsafe fn get_list(container: &mut Vec<Disk>, network_disks: bool, refresh_kind: DiskRefreshKind) {
     unsafe {
         let raw_disks = {
             let count = libc::getfsstat(ptr::null_mut(), 0, libc::MNT_NOWAIT);
@@ -311,7 +311,7 @@ unsafe fn get_list(container: &mut Vec<Disk>, refresh_kind: DiskRefreshKind) {
             // `getfsstat` already tells whether a file system is local, so remote ones are
             // skipped here, before any of their properties are requested: getting them means
             // asking the server behind the volume, which hangs if it stops answering.
-            if !refresh_kind.network() && (c_disk.f_flags & libc::MNT_LOCAL as u32) == 0 {
+            if !network_disks && (c_disk.f_flags & libc::MNT_LOCAL as u32) == 0 {
                 continue;
             }
 

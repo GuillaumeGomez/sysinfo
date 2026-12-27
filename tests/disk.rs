@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::thread::sleep;
 
 use itertools::Itertools;
-use sysinfo::{DiskKind, DiskRefreshKind, Disks, Error};
+use sysinfo::{DiskKind, DiskRefreshInclude, DiskRefreshKind, Disks, Error};
 
 fn should_skip() -> bool {
     match Disks::new() {
@@ -32,7 +32,10 @@ fn test_disks() {
 
     let mut disks = Disks::new().unwrap();
     assert!(disks.is_empty());
-    disks.refresh(false);
+    disks.refresh(DiskRefreshInclude {
+        network_disks: false,
+        remove_not_listed_disks: false,
+    });
     // Sometimes some disks are not retrieved on NetBSD. No clue why...
     if std::env::var("NETBSD_CI").is_ok() {
         return;
@@ -146,13 +149,19 @@ fn test_disk_refresh_kind() {
         };
 
         // load and refresh with the desired details should work
-        let disks = Disks::new_with_refreshed_list_specifics(refreshes).unwrap();
+        let disks = Disks::new_with_refreshed_list_specifics(refreshes, false).unwrap();
         assertions("full", &disks);
 
         // load with minimal `DiskRefreshKind`, then refresh for added detail should also work!
         let mut disks =
-            Disks::new_with_refreshed_list_specifics(DiskRefreshKind::nothing()).unwrap();
-        disks.refresh_specifics(false, refreshes);
+            Disks::new_with_refreshed_list_specifics(DiskRefreshKind::nothing(), false).unwrap();
+        disks.refresh_specifics(
+            DiskRefreshInclude {
+                network_disks: false,
+                remove_not_listed_disks: false,
+            },
+            refreshes,
+        );
         assertions("incremental", &disks);
     }
 }
@@ -173,7 +182,7 @@ fn test_disks_usage() {
         return;
     }
 
-    let mut disks = Disks::new_with_refreshed_list().unwrap();
+    let mut disks = Disks::new_with_refreshed_list(false).unwrap();
 
     let path = match std::env::var("CARGO_TARGET_DIR") {
         Ok(p) => Path::new(&p).join("data.tmp"),
@@ -190,7 +199,10 @@ fn test_disks_usage() {
 
     // Wait a bit just in case
     sleep(std::time::Duration::from_millis(500));
-    disks.refresh(false);
+    disks.refresh(DiskRefreshInclude {
+        network_disks: false,
+        remove_not_listed_disks: false,
+    });
 
     // Depending on the OS and how disks are configured, the disk usage may be the exact same
     // across multiple disks. To account for this, collect the disk usages and dedup.
@@ -235,7 +247,7 @@ fn test_disk_refresh_available_space() {
         .join(format!("available_space_{}.tmp", std::process::id()));
 
     let storage = DiskRefreshKind::nothing().with_storage();
-    let mut disks = Disks::new_with_refreshed_list_specifics(storage).unwrap();
+    let mut disks = Disks::new_with_refreshed_list_specifics(storage, false).unwrap();
     let disk = disks
         .iter_mut()
         .filter(|disk| path.starts_with(disk.mount_point()))
