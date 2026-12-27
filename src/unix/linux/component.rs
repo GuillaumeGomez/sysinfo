@@ -316,7 +316,7 @@ impl ComponentInner {
             new_comp.inner.label = new_comp.inner.format_label("temp", id);
             if let Some(comp) = components
                 .iter_mut()
-                .find(|comp| comp.inner.label == new_comp.inner.label)
+                .find(|comp| comp.inner.id == new_comp.inner.id)
             {
                 comp.inner.update_from(new_comp);
             } else {
@@ -635,6 +635,44 @@ mod tests {
 
         assert_eq!(components[0].temperature(), Some(42.0));
         assert_eq!(components[0].max(), Some(80.0));
+    }
+
+    #[test]
+    fn test_component_same_label_different_devices() {
+        let temp_dir = tempfile::tempdir().expect("failed to create temporary directory");
+        for (hwmon, temp) in [
+            ("hwmon0", "41000"),
+            ("hwmon1", "47000"),
+            ("hwmon2", "48000"),
+        ] {
+            let dir = temp_dir.path().join("hwmon").join(hwmon);
+            fs::create_dir_all(dir.join("device")).expect("failed to create hwmon directory");
+            fs::write(dir.join("name"), "nvme").expect("failed to write to name file");
+            fs::write(dir.join("device/model"), "test_model")
+                .expect("failed to write to model file");
+            fs::write(dir.join("temp1_label"), "Composite").expect("failed to write to label file");
+            fs::write(dir.join("temp1_input"), temp).expect("failed to write to input file");
+        }
+
+        let mut components = ComponentsInner::new().unwrap();
+        // The second refresh must update the components, not add new ones.
+        for _ in 0..2 {
+            components.refresh_from_sys_class_path(temp_dir.path());
+            let mut found = components
+                .list()
+                .iter()
+                .map(|c| (c.id().unwrap().to_owned(), c.temperature()))
+                .collect::<Vec<_>>();
+            found.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(
+                found,
+                [
+                    ("hwmon0_1".to_owned(), Some(41.0)),
+                    ("hwmon1_1".to_owned(), Some(47.0)),
+                    ("hwmon2_1".to_owned(), Some(48.0)),
+                ]
+            );
+        }
     }
 
     #[test]
