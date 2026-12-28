@@ -3085,6 +3085,11 @@ impl Cpu {
 
     /// Returns the CPU's frequency (in MHz).
     ///
+    /// On macOS, this value represents the average CPU frequency over the interval between two
+    /// consecutive calls to [System::refresh_cpu_frequency] (or any other frequency-related
+    /// refresh method). To get an approximation of the instantaneous CPU frequency, invoke the
+    /// refresh method twice in a short period of time.
+    ///
     /// ```no_run
     /// use sysinfo::{System, RefreshKind, CpuRefreshKind};
     ///

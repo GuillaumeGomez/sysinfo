@@ -187,7 +187,7 @@ mod private {
 pub use private::*;
 
 /// IOReport private API
-/// Based on https://github.com/exelban/stats/blob/95ff9fb0c0bbb45e035f01b4f553d6d9afe37344/Modules/CPU/bridge.h
+// Based on https://github.com/exelban/stats/blob/95ff9fb0c0bbb45e035f01b4f553d6d9afe37344/Modules/CPU/bridge.h
 #[cfg(all(
     feature = "system",
     not(feature = "apple-sandbox"),

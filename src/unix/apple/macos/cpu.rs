@@ -6,18 +6,18 @@
     not(feature = "apple-sandbox")
 ))]
 pub(crate) mod apple_silicon {
-    use crate::unix::apple::CpuInner;
-    use crate::unix::apple::cpu::{CpuUsage, compute_usage_of_cpu, update_cpu_usage};
-    use crate::unix::apple::inner::ffi::{
+    use crate::sys::cpu::{
+        CpuData, CpuUsage, compute_usage_of_cpu, get_vendor_id_and_brand, update_cpu_usage,
+    };
+    use crate::sys::inner::ffi::{
         IOReportChannelGetChannelName, IOReportChannelGetGroup, IOReportCopyChannelsInGroup,
         IOReportCreateSamples, IOReportCreateSamplesDelta, IOReportCreateSubscription,
-        IOReportStateGetCount, IOReportStateGetNameForIndex, IOReportStateGetResidency,
+        IOReportMergeChannels, IOReportStateGetCount, IOReportStateGetNameForIndex,
+        IOReportStateGetResidency,
     };
-    use crate::unix::apple::utils::MAIN_PORT;
-    use crate::unix::sys::cpu::{CpuData, get_vendor_id_and_brand};
-    use crate::unix::sys::inner::ffi::IOReportMergeChannels;
-    use crate::unix::sys::utils::IOReleaser;
-    use crate::{Cpu, CpuRefreshKind};
+    use crate::sys::utils::{IOReleaser, MAIN_PORT};
+    use crate::{Cpu, CpuInner, CpuRefreshKind};
+
     use objc2_core_foundation::{
         CFArray, CFData, CFDictionary, CFMutableDictionary, CFRetained, CFString, CFType,
         kCFAllocatorDefault,
@@ -125,136 +125,171 @@ pub(crate) mod apple_silicon {
         }
     }
 
-    // Based on https://github.com/exelban/stats/blob/fc3033afe6ea9e746048c7d903c325db78772136/Modules/CPU/readers.swift
-    pub(crate) fn get_cpu_frequency(brand: &str) -> Option<Vec<(String, u64)>> {
-        unsafe {
-            let generation: u32 = brand
-                .split_whitespace()
-                .find_map(|word| word.strip_prefix('M')?.parse().ok())
-                .unwrap_or(0);
+    // TODO: figure out whether it is safe to impl Send + Sync
+    pub(crate) struct CpuFreqReader {
+        subscription: NonNull<std::ffi::c_void>,
+        channels: CFRetained<CFMutableDictionary>,
+        previous: Option<CFRetained<CFDictionary>>,
+        generation: u32,
+    }
 
-            let tables = frequency_tables(generation);
-
-            // getChannels()
-            let mut channels = Vec::new();
-            for sname in [
-                "CPU Complex Performance States",
-                "CPU Core Performance States",
-            ] {
-                let channel = IOReportCopyChannelsInGroup(
-                    Some(&CFString::from_str("CPU Stats")),
-                    Some(&CFString::from_str(sname)),
-                    0,
-                    0,
-                    0,
-                )?;
-                channels.push(channel);
+    impl Drop for CpuFreqReader {
+        fn drop(&mut self) {
+            unsafe {
+                // `objc2` does not expose `CFRelease`, so we use `CFRetained` to release it.
+                CFRetained::<CFType>::from_raw(self.subscription.cast());
             }
+        }
+    }
 
-            let chan = channels.first()?;
-            for channel in channels.iter().skip(1) {
-                IOReportMergeChannels(chan, channel, None);
-            }
+    impl CpuFreqReader {
+        // Based on https://github.com/exelban/stats/blob/fc3033afe6ea9e746048c7d903c325db78772136/Modules/CPU/readers.swift
+        pub(crate) fn new(brand: &str) -> Option<Self> {
+            unsafe {
+                let generation: u32 = brand
+                    .split_whitespace()
+                    .find_map(|word| word.strip_prefix('M')?.parse().ok())
+                    .unwrap_or(0);
 
-            let size = chan.count();
-            let channels = CFMutableDictionary::new_copy(kCFAllocatorDefault, size, Some(chan))?;
-            if !channels
-                .cast_unchecked::<CFString, CFType>()
-                .contains_key(&CFString::from_str("IOReportChannels"))
-            {
-                return None;
-            }
-
-            // setup()
-            let mut dict: Option<NonNull<CFMutableDictionary>> = None;
-            let subscription =
-                IOReportCreateSubscription(std::ptr::null_mut(), &channels, &mut dict, 0, None);
-            std::mem::drop(dict.map(|v| CFRetained::from_raw(v)));
-
-            let _subscription_guard =
-                CFRetained::from_raw(NonNull::new(subscription.cast_mut())?.cast::<CFType>());
-
-            // getSamples()
-            let first = IOReportCreateSamples(subscription, &channels, None)?;
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            let second = IOReportCreateSamples(subscription, &channels, None)?;
-            let delta = IOReportCreateSamplesDelta(&first, &second, None)?;
-
-            // collectIOSamples()
-            let items = delta
-                .cast_unchecked::<CFString, CFType>()
-                .get(&CFString::from_str("IOReportChannels"))?
-                .downcast::<CFArray>()
-                .ok()?;
-
-            let mut cores = Vec::new();
-
-            for item in items.cast_unchecked().iter() {
-                // read()
-                let Some(group) = IOReportChannelGetGroup(&item) else {
-                    continue;
-                };
-                if group.to_string() != "CPU Stats" {
-                    continue;
+                // getChannels()
+                let mut channels = Vec::new();
+                for sname in [
+                    "CPU Complex Performance States",
+                    "CPU Core Performance States",
+                ] {
+                    let channel = IOReportCopyChannelsInGroup(
+                        Some(&CFString::from_str("CPU Stats")),
+                        Some(&CFString::from_str(sname)),
+                        0,
+                        0,
+                        0,
+                    )?;
+                    channels.push(channel);
                 }
 
-                let Some(channel) = IOReportChannelGetChannelName(&item) else {
-                    continue;
-                };
-                let channel = channel.to_string();
+                let chan = channels.first()?;
+                for channel in channels.iter().skip(1) {
+                    IOReportMergeChannels(chan, channel, None);
+                }
 
-                let table_index = if channel.contains("ECPU") {
-                    0
-                } else if channel.contains("MCPU") || (generation < 5 && channel.contains("PCPU")) {
-                    1
-                } else if channel.contains("PCPU") {
-                    2
-                } else {
-                    continue;
-                };
-
-                // skip cluster values
-                if channel
-                    .split_once("CPU")
-                    .and_then(|(_, num)| num.parse::<u32>().ok())
-                    .is_none()
+                let size = chan.count();
+                let channels =
+                    CFMutableDictionary::new_copy(kCFAllocatorDefault, size, Some(chan))?;
+                if !channels
+                    .cast_unchecked::<CFString, CFType>()
+                    .contains_key(&CFString::from_str("IOReportChannels"))
                 {
-                    continue;
+                    return None;
                 }
 
-                let freqs = &tables[table_index];
-                let count = IOReportStateGetCount(&item);
+                // setup()
+                let mut dict: Option<NonNull<CFMutableDictionary>> = None;
+                let subscription =
+                    IOReportCreateSubscription(std::ptr::null_mut(), &channels, &mut dict, 0, None);
+                std::mem::drop(dict.map(|v| CFRetained::from_raw(v)));
 
-                // calculateFrequencies()
-
-                // skip idle time
-                let Some(offset) = (0..count).find(|&i| {
-                    IOReportStateGetNameForIndex(&item, i)
-                        .is_some_and(|s| !matches!(s.to_string().as_str(), "IDLE" | "DOWN" | "OFF"))
-                }) else {
-                    continue;
-                };
-                if (count - offset) as usize != freqs.len() {
-                    continue;
-                }
-
-                let mut total = 0.0;
-                let mut weighted = 0.0;
-                for (i, &freq) in (offset..count).zip(freqs) {
-                    let residency = IOReportStateGetResidency(&item, i) as f64;
-                    total += residency;
-                    weighted += residency * freq as f64;
-                }
-
-                let mhz = if total > 0.0 {
-                    (weighted / total).round() as u64
-                } else {
-                    freqs.iter().copied().min().unwrap_or(0) // fully idle, return min frequency
-                };
-                cores.push((channel, mhz));
+                Some(Self {
+                    subscription: NonNull::new(subscription.cast_mut())?,
+                    channels,
+                    previous: None,
+                    generation,
+                })
             }
+        }
 
-            Some(cores)
+        // Based on https://github.com/exelban/stats/blob/fc3033afe6ea9e746048c7d903c325db78772136/Modules/CPU/readers.swift
+        pub(crate) fn read(&mut self) -> Option<Vec<(String, u64)>> {
+            unsafe {
+                let tables = frequency_tables(self.generation);
+
+                // getSamples()
+                let current =
+                    IOReportCreateSamples(self.subscription.as_ptr(), &self.channels, None)?;
+                let Some(previous) = self.previous.as_ref() else {
+                    self.previous = Some(current);
+                    return None;
+                };
+                let delta = IOReportCreateSamplesDelta(previous, &current, None)?;
+
+                // collectIOSamples()
+                let items = delta
+                    .cast_unchecked::<CFString, CFType>()
+                    .get(&CFString::from_str("IOReportChannels"))?
+                    .downcast::<CFArray>()
+                    .ok()?;
+
+                let mut cores = Vec::new();
+
+                for item in items.cast_unchecked().iter() {
+                    // read()
+                    let Some(group) = IOReportChannelGetGroup(&item) else {
+                        continue;
+                    };
+                    if group.to_string() != "CPU Stats" {
+                        continue;
+                    }
+
+                    let Some(channel) = IOReportChannelGetChannelName(&item) else {
+                        continue;
+                    };
+                    let channel = channel.to_string();
+
+                    let table_index = if channel.contains("ECPU") {
+                        0
+                    } else if channel.contains("MCPU")
+                        || (self.generation < 5 && channel.contains("PCPU"))
+                    {
+                        1
+                    } else if channel.contains("PCPU") {
+                        2
+                    } else {
+                        continue;
+                    };
+
+                    // skip cluster values
+                    if channel
+                        .split_once("CPU")
+                        .and_then(|(_, num)| num.parse::<u32>().ok())
+                        .is_none()
+                    {
+                        continue;
+                    }
+
+                    let freqs = &tables[table_index];
+                    let count = IOReportStateGetCount(&item);
+
+                    // calculateFrequencies()
+
+                    // skip idle time
+                    let Some(offset) = (0..count).find(|&i| {
+                        IOReportStateGetNameForIndex(&item, i).is_some_and(|s| {
+                            !matches!(s.to_string().as_str(), "IDLE" | "DOWN" | "OFF")
+                        })
+                    }) else {
+                        continue;
+                    };
+                    if (count - offset) as usize != freqs.len() {
+                        continue;
+                    }
+
+                    let mut total = 0.0;
+                    let mut weighted = 0.0;
+                    for (i, &freq) in (offset..count).zip(freqs) {
+                        let residency = IOReportStateGetResidency(&item, i) as f64;
+                        total += residency;
+                        weighted += residency * freq as f64;
+                    }
+
+                    let mhz = if total > 0.0 {
+                        (weighted / total).round() as u64
+                    } else {
+                        freqs.iter().copied().min().unwrap_or(0) // fully idle, return min frequency
+                    };
+                    cores.push((channel, mhz));
+                }
+
+                Some(cores)
+            }
         }
     }
 

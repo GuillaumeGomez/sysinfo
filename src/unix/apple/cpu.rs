@@ -20,6 +20,12 @@ pub(crate) struct CpusWrapper {
     pub(crate) cpus: Vec<Cpu>,
     /// This field is needed to prevent updating when not enough time passed since last update.
     last_update: Option<Instant>,
+    #[cfg(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        not(feature = "apple-sandbox")
+    ))]
+    freq_reader: Option<CpuFreqReader>,
 }
 
 impl CpusWrapper {
@@ -28,6 +34,12 @@ impl CpusWrapper {
             global_cpu: CpuUsage::new(),
             cpus: Vec::new(),
             last_update: None,
+            #[cfg(all(
+                target_os = "macos",
+                target_arch = "aarch64",
+                not(feature = "apple-sandbox")
+            ))]
+            freq_reader: None,
         }
     }
 
@@ -40,6 +52,14 @@ impl CpusWrapper {
         if cpus.is_empty() {
             init_cpus(port, cpus, &mut self.global_cpu, refresh_kind);
             self.last_update = Some(Instant::now());
+            #[cfg(all(
+                target_os = "macos",
+                target_arch = "aarch64",
+                not(feature = "apple-sandbox")
+            ))]
+            {
+                self.freq_reader = CpuFreqReader::new(cpus.first().map_or("", |c| c.brand()));
+            }
         }
         if refresh_kind.frequency() {
             #[cfg(not(all(
@@ -60,45 +80,46 @@ impl CpusWrapper {
                 not(feature = "apple-sandbox")
             ))]
             {
-                cpus.sort_by_key(|c| {
-                    c.inner
-                        .name
-                        .strip_prefix("cpu")
-                        .and_then(|n| n.parse::<u32>().ok())
-                });
+                if let Some(reader) = &mut self.freq_reader {
+                    cpus.sort_by_key(|c| {
+                        c.inner
+                            .name
+                            .strip_prefix("cpu")
+                            .and_then(|n| n.parse::<u32>().ok())
+                    });
 
-                let mut frequencies =
-                    get_cpu_frequency(cpus.first().map_or("", |c| c.brand())).unwrap_or_default();
+                    let mut frequencies = reader.read().unwrap_or_default();
 
-                frequencies.sort_by_key(|(name, _)| {
-                    name.split_once("CPU")
-                        .map(|(prefix, n)| (prefix.to_string(), n.parse::<u32>().ok()))
-                });
+                    frequencies.sort_by_key(|(name, _)| {
+                        name.split_once("CPU")
+                            .map(|(prefix, n)| (prefix.to_string(), n.parse::<u32>().ok()))
+                    });
 
-                // If there are MCPU channels, MCPU is Performance and PCPU is Super.
-                let has_mcpu = frequencies.iter().any(|(name, _)| name.contains("MCPU"));
-                let iter = |kind: &str| {
-                    frequencies
-                        .iter()
-                        .filter(|(name, _)| name.contains(kind))
-                        .map(|&(_, mhz)| mhz)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                };
-
-                let mut efficiency = iter("ECPU");
-                let mut performance = iter(if has_mcpu { "MCPU" } else { "PCPU" });
-                let mut super_ = iter("PCPU");
-
-                for cpu in &mut *cpus {
-                    let mhz = match cpu.inner.core_type {
-                        AppleSiliconCoreType::Efficiency => efficiency.next(),
-                        AppleSiliconCoreType::Performance => performance.next(),
-                        AppleSiliconCoreType::Super => super_.next(),
+                    // If there are MCPU channels, MCPU is Performance and PCPU is Super.
+                    let has_mcpu = frequencies.iter().any(|(name, _)| name.contains("MCPU"));
+                    let iter = |kind: &str| {
+                        frequencies
+                            .iter()
+                            .filter(|(name, _)| name.contains(kind))
+                            .map(|&(_, mhz)| mhz)
+                            .collect::<Vec<_>>()
+                            .into_iter()
                     };
 
-                    if let Some(mhz) = mhz {
-                        cpu.inner.frequency = mhz;
+                    let mut efficiency = iter("ECPU");
+                    let mut performance = iter(if has_mcpu { "MCPU" } else { "PCPU" });
+                    let mut super_ = iter("PCPU");
+
+                    for cpu in &mut *cpus {
+                        let mhz = match cpu.inner.core_type {
+                            AppleSiliconCoreType::Efficiency => efficiency.next(),
+                            AppleSiliconCoreType::Performance => performance.next(),
+                            AppleSiliconCoreType::Super => super_.next(),
+                        };
+
+                        if let Some(mhz) = mhz {
+                            cpu.inner.frequency = mhz;
+                        }
                     }
                 }
             }
