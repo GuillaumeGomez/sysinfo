@@ -107,6 +107,7 @@ fn open_files_counts_the_open_descriptors() {
     let probe = usize::from(cfg!(any(
         target_os = "linux",
         target_os = "android",
+        target_os = "illumos",
         target_os = "netbsd"
     )));
     // Refresh once before counting. sysinfo may open handles of its own on the first refresh
