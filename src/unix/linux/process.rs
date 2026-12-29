@@ -398,7 +398,10 @@ parse_integers!(
 #[cfg(feature = "gpu")]
 mod gpu {
     use super::*;
+    use std::fs::File;
     use std::mem::MaybeUninit;
+    use std::os::fd::{IntoRawFd, RawFd};
+    use std::ptr::NonNull;
 
     const DRM_MAJOR: u32 = 226; // `/dev/dri/*`
     const ACCEL_MAJOR: u32 = 261; // `/dev/accel/*`
@@ -465,14 +468,10 @@ mod gpu {
 
     #[inline(always)]
     #[allow(clippy::unnecessary_cast)]
-    fn is_gpu_device(
-        dir: &Dir,
-        file_name: &[libc::c_char],
-        stat: &mut MaybeUninit<libc::stat>,
-    ) -> bool {
+    fn is_gpu_device(dir_fd: RawFd, file_name: &CStr, stat: &mut MaybeUninit<libc::stat>) -> bool {
         unsafe {
             // Flags must be 0 so that we inspect the target of the `/proc/<pid>/fd` symlink.
-            if libc::fstatat(dir.dir_fd, file_name.as_ptr(), stat.as_mut_ptr(), 0) != 0 {
+            if libc::fstatat(dir_fd, file_name.as_ptr(), stat.as_mut_ptr(), 0) != 0 {
                 return false;
             }
 
@@ -485,101 +484,69 @@ mod gpu {
         }
     }
 
-    struct Dir {
-        dir_fd: libc::c_int,
-    }
-
-    impl Dir {
-        fn open(proc_dir: &mut ProcDir<'_>, name: &CStr) -> Option<Self> {
-            let proc_dir_fd = proc_dir.dir_fd()?;
-            unsafe {
-                let dir_fd = retry_eintr!(libc::openat(
-                    proc_dir_fd.as_raw_fd(),
-                    name.as_ptr(),
-                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC,
-                ));
-                if dir_fd < 0 {
-                    None
-                } else {
-                    Some(Self { dir_fd })
-                }
-            }
-        }
-
-        fn update_dents_buf(&self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
-            unsafe {
-                let read = libc::syscall(
-                    libc::SYS_getdents64,
-                    self.dir_fd,
-                    buf.as_mut_ptr() as *mut _,
-                    buf.len() as libc::c_int,
-                );
-                if read < 0 {
-                    sysinfo_debug!("getdents64 failed");
-                    Err(())
-                } else if read == 0 {
-                    Ok(None)
-                } else {
-                    Ok(Some(read as usize))
-                }
-            }
-        }
-
-        fn iter<'a>(&'a self, buf: &'a mut Vec<u8>) -> Result<Option<DirIter<'a>>, ()> {
-            if let Some(read) = self.update_dents_buf(buf)? {
-                Ok(Some(DirIter {
-                    read,
-                    pos: 0,
-                    dir: self,
-                    buf,
-                }))
+    fn open_dir(proc_dir: &mut ProcDir<'_>, name: &CStr) -> Option<OwnedFd> {
+        let proc_dir_fd = proc_dir.dir_fd()?;
+        unsafe {
+            let fd = retry_eintr!(libc::openat(
+                proc_dir_fd.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            ));
+            if fd < 0 {
+                None
             } else {
-                Ok(None)
+                Some(OwnedFd::from_raw_fd(fd))
             }
         }
     }
 
-    impl Drop for Dir {
+    /// We don't use `std::fs::read_dir` because we need the directory file descriptor to access
+    /// the entries relatively to it.
+    struct DirEntries(NonNull<libc::DIR>);
+
+    impl DirEntries {
+        fn new(proc_dir: &mut ProcDir<'_>, name: &CStr) -> Option<Self> {
+            let fd = open_dir(proc_dir, name)?;
+            unsafe {
+                let dir_fd = NonNull::new(libc::fdopendir(fd.as_raw_fd()))?;
+                // `dir_fd` now owns `fd` so to prevent a "use after free", we "forget" about it.
+                let _ = fd.into_raw_fd();
+                Some(Self(dir_fd))
+            }
+        }
+
+        fn parent_dir_raw_fd(&self) -> RawFd {
+            unsafe { libc::dirfd(self.0.as_ptr()) }
+        }
+
+        // Since we overwrite the data held by `self.0`, if we implement `Iterator` and do something
+        // like `DirEntries.iter().collect::<Vec<_>>()`, all data in the `Vec` would be the same, or
+        // worse: invalid. So better remove this possibility.
+        //
+        // Also: we use `&mut self` instead of `&self` to ensure we don't call this function while
+        // the previous `next()` returned data is still "alive".
+        fn next(&mut self) -> Option<&CStr> {
+            loop {
+                let name = unsafe {
+                    let entry = libc::readdir64(self.0.as_ptr());
+                    if entry.is_null() {
+                        // Either an error occurred or we reached the end.
+                        return None;
+                    }
+                    CStr::from_ptr((&raw const (*entry).d_name).cast())
+                };
+                // It's only supposed to contain digits in any case, but that filters very well too.
+                if !name.to_bytes().starts_with(b".") {
+                    return Some(name);
+                }
+            }
+        }
+    }
+
+    impl Drop for DirEntries {
         fn drop(&mut self) {
             unsafe {
-                libc::close(self.dir_fd);
-            }
-        }
-    }
-
-    struct DirIter<'a> {
-        pos: usize,
-        read: usize,
-        dir: &'a Dir,
-        // If we use an array instead of a Vec here, we get unaligned memory errors when we go
-        // through the `dirent64` entries. The `Vec` is reused across processes.
-        buf: &'a mut Vec<u8>,
-    }
-
-    impl<'a> Iterator for DirIter<'a> {
-        type Item = &'a [libc::c_char];
-
-        fn next(&mut self) -> Option<Self::Item> {
-            loop {
-                unsafe {
-                    if self.pos >= self.read {
-                        if let Ok(Some(read)) = self.dir.update_dents_buf(self.buf) {
-                            self.read = read;
-                            self.pos = 0;
-                        } else {
-                            // Reached the end!
-                            return None;
-                        }
-                    }
-                    let dir_entry = self.buf.as_ptr().add(self.pos) as *const libc::dirent64;
-                    let dir_entry = &*dir_entry;
-                    self.pos += dir_entry.d_reclen as usize;
-
-                    // It's only supposed to contain digits in any case, but that filters very well too.
-                    if dir_entry.d_name[0] != b'.' as libc::c_char {
-                        return Some(&dir_entry.d_name);
-                    }
-                }
+                libc::closedir(self.0.as_ptr());
             }
         }
     }
@@ -596,35 +563,32 @@ mod gpu {
         refresh_kind: ProcessRefreshKind,
         buffers: &mut ProcessBuffers,
     ) {
-        use std::fs::File;
-
-        let Some(fd_dir) = Dir::open(proc_dir, c"fd") else {
-            return;
-        };
         // Most processes don't have any GPU file descriptor, so we only open `fdinfo` once we
         // found one.
-        let mut fdinfo_dir: Option<Dir> = None;
+        let mut fdinfo_dir: Option<OwnedFd> = None;
 
         let mut total_time: u64 = 0;
         let mut total_memory: u64 = 0;
         let mut found_memory = false;
-        if let Ok(Some(dir_iter)) = fd_dir.iter(&mut buffers.dents) {
+        let mut found_time = false;
+        if let Some(mut entries) = DirEntries::new(proc_dir, c"fd") {
+            let fd_dir = entries.parent_dir_raw_fd();
             let mut stat = MaybeUninit::<libc::stat>::uninit();
             // `drm-pdev` is only there for PCI GPUs. If this field is absent, `drm-client-id` is
             // globally unique, so it's enough on its own to tell clients apart.
             let mut gpus: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
 
-            for file_name in dir_iter {
-                if !is_gpu_device(&fd_dir, file_name, &mut stat) {
+            while let Some(file_name) = entries.next() {
+                if !is_gpu_device(fd_dir, file_name, &mut stat) {
                     continue;
                 }
                 let fdinfo_dir_fd = match fdinfo_dir {
-                    Some(ref dir) => dir.dir_fd,
+                    Some(ref dir) => dir.as_raw_fd(),
                     None => {
-                        let Some(dir) = Dir::open(proc_dir, c"fdinfo") else {
+                        let Some(dir) = open_dir(proc_dir, c"fdinfo") else {
                             return;
                         };
-                        fdinfo_dir.insert(dir).dir_fd
+                        fdinfo_dir.insert(dir).as_raw_fd()
                     }
                 };
                 let buf = unsafe {
@@ -718,6 +682,7 @@ mod gpu {
                     gpus.push((gpu_id, pci));
                     if let Some(gpu_time) = gpu_time {
                         total_time = total_time.saturating_add(gpu_time);
+                        found_time = true;
                     }
                     if let Some(gpu_memory) = gpu_memory {
                         total_memory = total_memory.saturating_add(gpu_memory);
@@ -731,25 +696,29 @@ mod gpu {
         } else {
             gpu_info.memory = None;
         }
-        if total_time != 0 {
-            let elapsed_time = if let Some(last_update) = gpu_info.last_update {
-                now.duration_since(last_update).as_millis()
-            } else {
-                0
-            };
-            let gpu_time_delta = total_time.saturating_sub(gpu_info.gpu_time);
+        if found_time {
+            if total_time > 0 {
+                let elapsed_time = if let Some(last_update) = gpu_info.last_update {
+                    now.duration_since(last_update).as_millis()
+                } else {
+                    0
+                };
+                let gpu_time_delta = total_time.saturating_sub(gpu_info.gpu_time);
 
-            if gpu_time_delta == 0 || elapsed_time == 0 {
-                gpu_info.gpu_usage = None;
+                if gpu_time_delta == 0 || elapsed_time == 0 {
+                    gpu_info.gpu_usage = None;
+                } else {
+                    // We need to convert from nanos to millis, hence the `/ 1_000_000.`.
+                    gpu_info.gpu_usage =
+                        Some(100. * (gpu_time_delta as f32) / 1_000_000. / (elapsed_time as f32));
+                }
+                gpu_info.last_update = Some(now);
+                gpu_info.gpu_time = total_time;
             } else {
-                // We need to convert from nanos to millis, hence the `/ 1_000_000.`.
-                gpu_info.gpu_usage =
-                    Some(100. * (gpu_time_delta as f32) / 1_000_000. / (elapsed_time as f32));
+                gpu_info.gpu_usage = Some(0.);
             }
-            gpu_info.last_update = Some(now);
-            gpu_info.gpu_time = total_time;
         } else {
-            gpu_info.gpu_usage = Some(0.);
+            gpu_info.gpu_usage = None;
         }
     }
 }
@@ -822,31 +791,13 @@ struct ProcessBuffers {
     buf: Vec<u8>,
     /// Used to build the paths of the files to read.
     path: PathBuf,
-    #[cfg(feature = "gpu")]
-    dents: Vec<u8>,
 }
 
 impl ProcessBuffers {
-    #[allow(clippy::uninit_vec)]
-    fn new(
-        #[cfg_attr(not(feature = "gpu"), allow(unused_variables))] refresh_kind: ProcessRefreshKind,
-    ) -> Self {
+    fn new() -> Self {
         Self {
             buf: Vec::with_capacity(16_384),
             path: PathBuf::new(),
-            #[cfg(feature = "gpu")]
-            dents: {
-                if refresh_kind.gpu_usage() || refresh_kind.gpu_memory() {
-                    let mut data = Vec::with_capacity(std::mem::size_of::<libc::dirent64>() * 20);
-                    // SAFETY: `data` is set by syscalls, so no need to initialize it ourselves.
-                    unsafe {
-                        data.set_len(data.capacity());
-                    }
-                    data
-                } else {
-                    Vec::new()
-                }
-            },
         }
     }
 }
@@ -1418,7 +1369,7 @@ pub(crate) fn refresh_procs(
     let nb_updated = AtomicUsize::new(0);
     #[cfg(feature = "gpu")]
     let now = Instant::now();
-    let mut buffers = ProcessBuffers::new(refresh_kind);
+    let mut buffers = ProcessBuffers::new();
 
     // This code goes through processes (listed in `/proc`) and through tasks (listed in
     // `/proc/[PID]/task`). However, the stored tasks information is supposed to be already present
@@ -1474,13 +1425,13 @@ pub(crate) fn refresh_procs(
         // Each rayon job gets its own buffers.
         #[cfg(feature = "multithread")]
         let procs = iter(pid_iter)
-            .map_init(|| ProcessBuffers::new(refresh_kind), get_procs)
+            .map_init(ProcessBuffers::new, get_procs)
             .flatten()
-            .map_init(|| ProcessBuffers::new(refresh_kind), get_process_data)
+            .map_init(ProcessBuffers::new, get_process_data)
             .flatten();
         #[cfg(not(feature = "multithread"))]
         let procs = {
-            let mut procs_buffers = ProcessBuffers::new(refresh_kind);
+            let mut procs_buffers = ProcessBuffers::new();
             let buffers = &mut buffers;
             iter(pid_iter)
                 .flat_map(move |e| get_procs(&mut procs_buffers, e))
