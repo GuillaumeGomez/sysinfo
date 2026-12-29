@@ -1948,6 +1948,28 @@ impl Process {
         self.inner.memory()
     }
 
+    /// Returns the peak memory usage in bytes, queried on demand.
+    ///
+    /// On Linux and Android this is the peak resident set size. On Windows it is the peak
+    /// working set size. On macOS it is the lifetime maximum physical footprint, which can
+    /// differ from the peak resident size.
+    ///
+    /// Returns zero if the value is unavailable.
+    pub fn peak_memory(&self) -> u64 {
+        cfg_select! {
+            all(
+                any(
+                    target_os = "linux",
+                    target_os = "android",
+                    windows,
+                    all(target_os = "macos", not(feature = "apple-sandbox"))
+                ),
+                not(feature = "unknown-ci")
+            ) => self.inner.peak_memory(),
+            _ => 0,
+        }
+    }
+
     /// Returns the virtual memory usage (in bytes).
     ///
     /// This method returns the [size of virtual memory], that is, the amount of memory that the

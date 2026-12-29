@@ -227,6 +227,13 @@ impl ProcessInner {
         self.memory
     }
 
+    pub(crate) fn peak_memory(&self) -> u64 {
+        fs::read(self.proc_path.join("status"))
+            .ok()
+            .and_then(|status| parse_peak_memory(&status))
+            .unwrap_or(0)
+    }
+
     pub(crate) fn virtual_memory(&self) -> u64 {
         self.virtual_memory
     }
@@ -1271,6 +1278,17 @@ fn old_get_memory(entry: &mut ProcessInner, parts: &Parts, info: &SystemInfo) {
     entry.virtual_memory = parts.virtual_size
 }
 
+fn parse_peak_memory(status: &[u8]) -> Option<u64> {
+    let value = status
+        .split(|byte| *byte == b'\n')
+        .find_map(|line| line.strip_prefix(b"VmHWM:"))?
+        .trim_ascii()
+        .strip_suffix(b"kB")?
+        .trim_ascii();
+    let kib = std::str::from_utf8(value).ok()?.parse::<u64>().ok()?;
+    kib.checked_mul(1024)
+}
+
 fn slice_to_nb(s: &[u8]) -> u64 {
     let mut nb: u64 = 0;
 
@@ -1717,8 +1735,30 @@ fn parse_stat_file(data: &[u8], start_time_raw: Option<u64>) -> Option<Parts> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Parts, parse_stat_file, split_content};
+    use super::{Parts, parse_peak_memory, parse_stat_file, split_content};
     use std::ffi::OsString;
+
+    #[test]
+    fn parses_vm_hwm_in_bytes() {
+        let status = b"Name:\ttest\nVmHWM:\t 122880 kB\nVmRSS:\t 66560 kB\n";
+        assert_eq!(parse_peak_memory(status), Some(125_829_120));
+    }
+
+    #[test]
+    fn missing_vm_hwm_returns_none() {
+        assert_eq!(parse_peak_memory(b"VmRSS:\t 66560 kB\n"), None);
+    }
+
+    #[test]
+    fn invalid_vm_hwm_returns_none() {
+        assert_eq!(parse_peak_memory(b"VmHWM:\t unknown kB\n"), None);
+        assert_eq!(parse_peak_memory(b"VmHWM:\t 123 MB\n"), None);
+    }
+
+    #[test]
+    fn overflowing_vm_hwm_returns_none() {
+        assert_eq!(parse_peak_memory(b"VmHWM: 18446744073709551615 kB\n"), None);
+    }
 
     // A process marked as nonexistent (e.g. hidden by `hidepid=invisible` for one refresh) must
     // be reported as existing again once it can be read.

@@ -776,6 +776,111 @@ fn test_process_creds() {
     }));
 }
 
+#[cfg(all(
+    any(
+        target_os = "linux",
+        target_os = "android",
+        windows,
+        all(target_os = "macos", not(feature = "apple-sandbox"))
+    ),
+    not(feature = "unknown-ci")
+))]
+#[test]
+fn test_process_peak_memory_without_memory_refresh() {
+    let Ok(mut system) = System::new() else {
+        return;
+    };
+    let pid = Pid::from_u32(std::process::id());
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        false,
+        ProcessRefreshKind::nothing(),
+    );
+
+    let process = system.process(pid).expect("current process not found");
+    assert!(process.peak_memory() > 0);
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android", windows),
+    not(feature = "unknown-ci")
+))]
+#[test]
+fn test_process_peak_memory_refresh() {
+    let Ok(mut system) = System::new() else {
+        return;
+    };
+    let pid = Pid::from_u32(std::process::id());
+    let refresh = ProcessRefreshKind::nothing().with_memory();
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), false, refresh);
+    let peak = system
+        .process(pid)
+        .expect("current process not found")
+        .peak_memory();
+    assert!(peak > 0);
+
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        false,
+        ProcessRefreshKind::nothing(),
+    );
+    assert!(system.process(pid).unwrap().peak_memory() >= peak);
+}
+
+#[cfg(all(target_os = "linux", not(feature = "unknown-ci")))]
+#[test]
+fn test_process_peak_memory_matches_kernel() {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    fn kernel_peak(pid: u32) -> u64 {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+        let value = status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .expect("VmHWM missing");
+        value
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            * 1024
+    }
+
+    // Keep the child alive and idle while reading its high water mark.
+    let mut child = Command::new("sh")
+        .args(["-c", "printf x; read -r line"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = [0];
+    child
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut ready)
+        .unwrap();
+    let before = kernel_peak(child.id());
+    let pid = Pid::from_u32(child.id());
+    let mut system = System::new().unwrap();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        false,
+        ProcessRefreshKind::nothing().with_memory(),
+    );
+    let peak = system.process(pid).unwrap().peak_memory();
+    let after = kernel_peak(child.id());
+    drop(child.stdin.take());
+    child.wait().unwrap();
+
+    assert!(
+        before <= peak && peak <= after,
+        "{before} <= {peak} <= {after}"
+    );
+}
+
 // This test ensures that only the requested information is retrieved.
 #[test]
 fn test_process_specific_refresh() {
