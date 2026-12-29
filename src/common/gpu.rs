@@ -152,18 +152,19 @@ impl core::str::FromStr for PCI {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         fn get_next_u32<'a>(
             iter: &mut impl Iterator<Item = &'a str>,
+            radix: u32,
             missing_msg: &'static str,
             invalid_msg: &'static str,
         ) -> Result<u32, &'static str> {
             let Some(value) = iter.next() else {
                 return Err(missing_msg);
             };
-            u32::from_str_radix(value, 16).map_err(|_| invalid_msg)
+            u32::from_str_radix(value, radix).map_err(|_| invalid_msg)
         }
 
         let mut iter = s.split(':');
-        let domain = get_next_u32(&mut iter, "missing domain", "invalid domain")?;
-        let bus = get_next_u32(&mut iter, "missing bus", "invalid bus")?;
+        let domain = get_next_u32(&mut iter, 16, "missing domain", "invalid domain")?;
+        let bus = get_next_u32(&mut iter, 16, "missing bus", "invalid bus")?;
         let Some(last) = iter.next() else {
             return Err("missing device");
         };
@@ -171,10 +172,12 @@ impl core::str::FromStr for PCI {
             return Err("unexpected `:` after bus");
         };
         let mut iter = last.split('.');
-        let device = get_next_u32(&mut iter, "missing device", "invalid device")?;
-        let function = get_next_u32(&mut iter, "missing function", "invalid function")?;
+        let device = get_next_u32(&mut iter, 16, "missing device", "invalid device")?;
+        // Unlike the other components, the function is written in decimal
+        // (see the `Display` implementation), e.g. `ffffffff:ff:ff.255`.
+        let function = get_next_u32(&mut iter, 10, "missing function", "invalid function")?;
         if iter.next().is_some() {
-            return Err("unexpected `:` after function");
+            return Err("unexpected `.` after function");
         };
 
         //  if not the fake address used for M series GPUs
@@ -288,5 +291,48 @@ impl Gpu {
     /// Returns `None` if the information cannot be retrieved.
     pub fn used_memory(&self) -> Option<u64> {
         self.inner.used_memory()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PCI;
+    use std::str::FromStr;
+
+    #[test]
+    fn pci_display_from_str_round_trip() {
+        for pci in [
+            PCI {
+                domain: 0,
+                bus: 0,
+                device: 0x1f,
+                function: 3,
+            },
+            PCI {
+                domain: 0x1234,
+                bus: 0xab,
+                device: 0x1f,
+                function: 7,
+            },
+            // The fake address used for Apple M series GPUs.
+            PCI {
+                domain: 0xffffffff,
+                bus: 0xff,
+                device: 0xff,
+                function: 0xff,
+            },
+        ] {
+            assert_eq!(PCI::from_str(&pci.to_string()), Ok(pci));
+        }
+        assert_eq!(
+            PCI::from_str("ffffffff:ff:ff.255"),
+            Ok(PCI {
+                domain: 0xffffffff,
+                bus: 0xff,
+                device: 0xff,
+                function: 255,
+            })
+        );
+        assert!(PCI::from_str("0000:00:1f.8").is_err());
     }
 }
