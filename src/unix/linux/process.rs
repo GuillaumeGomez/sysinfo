@@ -465,11 +465,7 @@ mod gpu {
 
     #[inline(always)]
     #[allow(clippy::unnecessary_cast)]
-    fn is_gpu_device(
-        dir: &Dir,
-        file_name: &[libc::c_char],
-        stat: &mut MaybeUninit<libc::stat>,
-    ) -> bool {
+    fn is_gpu_device(dir: &Dir, file_name: &CStr, stat: &mut MaybeUninit<libc::stat>) -> bool {
         unsafe {
             // Flags must be 0 so that we inspect the target of the `/proc/<pid>/fd` symlink.
             if libc::fstatat(dir.dir_fd, file_name.as_ptr(), stat.as_mut_ptr(), 0) != 0 {
@@ -557,7 +553,7 @@ mod gpu {
     }
 
     impl<'a> Iterator for DirIter<'a> {
-        type Item = &'a [libc::c_char];
+        type Item = &'a CStr;
 
         fn next(&mut self) -> Option<Self::Item> {
             loop {
@@ -571,13 +567,15 @@ mod gpu {
                             return None;
                         }
                     }
+                    // Records are shorter than `dirent64`, so the last ones can be too close to the
+                    // end of the buffer to create a `&dirent64` from them.
                     let dir_entry = self.buf.as_ptr().add(self.pos) as *const libc::dirent64;
-                    let dir_entry = &*dir_entry;
-                    self.pos += dir_entry.d_reclen as usize;
+                    self.pos += (&raw const (*dir_entry).d_reclen).read_unaligned() as usize;
+                    let name = CStr::from_ptr((&raw const (*dir_entry).d_name).cast());
 
                     // It's only supposed to contain digits in any case, but that filters very well too.
-                    if dir_entry.d_name[0] != b'.' as libc::c_char {
-                        return Some(&dir_entry.d_name);
+                    if !name.to_bytes().starts_with(b".") {
+                        return Some(name);
                     }
                 }
             }
@@ -750,6 +748,39 @@ mod gpu {
             gpu_info.gpu_time = total_time;
         } else {
             gpu_info.gpu_usage = Some(0.);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn dir_iter_reads_records_up_to_the_end_of_the_buffer() {
+            // Size of the records of `/proc/<pid>/fd`: a header of 19 bytes, the name and padding.
+            const RECORD_SIZE: usize = 24;
+            const NB_RECORDS: usize = 20;
+
+            let mut buf = vec![0u8; RECORD_SIZE * NB_RECORDS];
+            for (index, record) in buf.as_chunks_mut::<RECORD_SIZE>().0.iter_mut().enumerate() {
+                record[16..18].copy_from_slice(&(RECORD_SIZE as u16).to_ne_bytes());
+                let name = index.to_string();
+                record[19..19 + name.len()].copy_from_slice(name.as_bytes());
+            }
+
+            let dir = Dir { dir_fd: -1 };
+            let iter = DirIter {
+                pos: 0,
+                read: buf.len(),
+                dir: &dir,
+                buf: &mut buf,
+            };
+            let names = iter
+                .take(NB_RECORDS)
+                .map(|name| name.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>();
+            let expected = (0..NB_RECORDS).map(|i| i.to_string()).collect::<Vec<_>>();
+            assert_eq!(names, expected);
         }
     }
 }
