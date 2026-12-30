@@ -711,6 +711,64 @@ fn test_process_iterator_lifetimes() {
     process.unwrap();
 }
 
+#[test]
+#[cfg(not(target_os = "windows"))]
+fn test_process_status() {
+    use sysinfo::ProcessStatus;
+
+    if cfg!(feature = "apple-sandbox") {
+        return;
+    }
+
+    let Ok(mut sys) = System::new_with_specifics(
+        RefreshKind::nothing().with_processes(ProcessRefreshKind::nothing()),
+    ) else {
+        return;
+    };
+
+    let mut child = start_proc!("60", "ProcessStatus");
+    let pid = child.id();
+    let sys_pid = Pid::from_u32(pid);
+
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    sys.refresh_processes(ProcessesToUpdate::Some(&[sys_pid]), true);
+    assert_eq!(
+        sys.process(sys_pid).map(|p| p.status()),
+        Some(ProcessStatus::Sleep)
+    );
+
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) }, 0);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    sys.refresh_processes(ProcessesToUpdate::Some(&[sys_pid]), true);
+    assert_eq!(
+        sys.process(sys_pid).map(|p| p.status()),
+        Some(ProcessStatus::Stop)
+    );
+
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGCONT) }, 0);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    sys.refresh_processes(ProcessesToUpdate::Some(&[sys_pid]), true);
+    assert_eq!(
+        sys.process(sys_pid).map(|p| p.status()),
+        Some(ProcessStatus::Sleep)
+    );
+
+    child.kill().expect("Child process should be killed");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    sys.refresh_processes(ProcessesToUpdate::Some(&[sys_pid]), true);
+    assert_eq!(
+        sys.process(sys_pid).map(|p| p.status()),
+        Some(ProcessStatus::Zombie)
+    );
+
+    child
+        .wait()
+        .expect("Child process should be waiting to be reaped");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    sys.refresh_processes(ProcessesToUpdate::Some(&[sys_pid]), true);
+    assert_eq!(sys.process(sys_pid).map(|p| p.status()), None);
+}
+
 // Regression test for <https://github.com/GuillaumeGomez/sysinfo/issues/918>.
 #[test]
 fn test_process_cpu_usage() {
