@@ -447,6 +447,25 @@ impl ProcessInner {
         self.memory
     }
 
+    pub(crate) fn peak_memory(&self) -> u64 {
+        let Some(handle) = self.get_handle() else {
+            return 0;
+        };
+        let mut mem_info = PROCESS_MEMORY_COUNTERS_EX::default();
+        let result = unsafe {
+            GetProcessMemoryInfo(
+                handle,
+                &mut mem_info as *mut _ as *mut _,
+                std::mem::size_of_val::<PROCESS_MEMORY_COUNTERS_EX>(&mem_info) as _,
+            )
+        };
+        if result.is_ok() {
+            mem_info.PeakWorkingSetSize as _
+        } else {
+            0
+        }
+    }
+
     pub(crate) fn virtual_memory(&self) -> u64 {
         self.virtual_memory
     }

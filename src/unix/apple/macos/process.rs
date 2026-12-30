@@ -205,6 +205,22 @@ impl ProcessInner {
         self.memory
     }
 
+    pub(crate) fn peak_memory(&self) -> u64 {
+        let mut usage = MaybeUninit::<libc::rusage_info_v4>::uninit();
+        unsafe {
+            let result = libc::proc_pid_rusage(
+                self.pid.0 as _,
+                libc::RUSAGE_INFO_V4,
+                usage.as_mut_ptr() as _,
+            );
+            if result == 0 {
+                usage.assume_init().ri_lifetime_max_phys_footprint
+            } else {
+                0
+            }
+        }
+    }
+
     pub(crate) fn virtual_memory(&self) -> u64 {
         self.virtual_memory
     }
